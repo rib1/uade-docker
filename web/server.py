@@ -4576,7 +4576,6 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
     max_size = app.config["MAX_DOWNLOAD_SIZE"]
 
     try:
-        url = ensure_safe_remote_url(url, context=error_context or "URL")
         # Set a proper User-Agent header
         headers = {
             "User-Agent": f"UADE-Web-Player/{GIT_COMMIT} (https://github.com/rib1/uade-docker)"
@@ -4681,7 +4680,7 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
         )
     except ValueError:
         logger.warning(
-            f"Rejected unsafe redirect target for {sanitized_url(url)} ({error_context})",
+            f"Rejected unsafe URL while downloading {sanitized_url(url)} ({error_context})",
         )
         if temp_file_path.exists():
             temp_file_path.unlink(missing_ok=True)
