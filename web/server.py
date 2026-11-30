@@ -3960,7 +3960,7 @@ def prepare_probed_source_from_payload(data):
     return ResolvedModuleSource(module_path=probed_path, filename=filename), None
 
 
-def is_safe_url(u):
+def is_safe_url(u, *, context):
     """
     Reject private/LAN/loopback/non-HTTP(S) URLs for SSRF defense,
     including IDN/punycode normalization.
@@ -4088,7 +4088,7 @@ def is_safe_url(u):
             return False
 
         # All checks passed
-        logger.info(f"is_safe_url: accepted URL: {sanitized_url_for_log}")
+        logger.info("is_safe_url: accepted %s: %s", context, sanitized_url_for_log)
         return True
     except Exception:
         logger.exception("is_safe_url: exception for URL '%s'", sanitized_url_for_log)
@@ -4098,7 +4098,7 @@ def is_safe_url(u):
 def ensure_safe_remote_url(u, *, context="URL"):
     """Normalize untrusted input and reject any URL that fails SSRF validation."""
     normalized_url = sanitized_url(u, log=False)
-    if not normalized_url or not is_safe_url(normalized_url):
+    if not normalized_url or not is_safe_url(normalized_url, context=context):
         raise ValueError(f"Unsafe or disallowed {context.lower()} provided")
     return normalized_url
 
@@ -4129,7 +4129,7 @@ def response_looks_like_browser_verification(response):
 @contextmanager
 def open_safe_remote_stream(url, *, headers, timeout=30):
     """Open a streaming HTTP response while validating each redirect target."""
-    current_url = ensure_safe_remote_url(url, context="URL")
+    current_url = ensure_safe_remote_url(url, context="URL before HTTP fetch")
 
     with requests.Session() as session:
         redirect_count = 0
@@ -4314,9 +4314,11 @@ def prepare_remote_module_source(url, sample_url=None):
     """Validate, download, and resolve a remote module source for probe/convert routes."""
     remote_prepare_started_at = time.perf_counter()
     try:
-        url = ensure_safe_remote_url(url, context="module URL")
+        url = ensure_safe_remote_url(url, context="module URL before cache lookup")
         if sample_url:
-            sample_url = ensure_safe_remote_url(sample_url, context="sample URL")
+            sample_url = ensure_safe_remote_url(
+                sample_url, context="sample URL before cache lookup"
+            )
     except ValueError:
         return None, json_response({"error": "Unsafe or disallowed URL provided"}, 400)
 
@@ -4576,6 +4578,8 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
     max_size = app.config["MAX_DOWNLOAD_SIZE"]
 
     try:
+        # Preserve the download URL's existing decoding before the stream validates it.
+        url = sanitized_url(url, log=False)
         # Set a proper User-Agent header
         headers = {
             "User-Agent": f"UADE-Web-Player/{GIT_COMMIT} (https://github.com/rib1/uade-docker)"
