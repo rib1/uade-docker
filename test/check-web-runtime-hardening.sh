@@ -87,6 +87,47 @@ else
   fail "rate limiter trusted proxy behavior"
 fi
 
+# Preserve the outbound path and distinguish the two validation stages in logs.
+if python3 - <<'PY'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from requests import Response
+
+import server
+
+url = "https://example.com/dir%25252Ffixture.mod"
+response = Response()
+response.status_code = 200
+response.headers["Content-Type"] = "application/octet-stream"
+response._content = b"fixture"
+response._content_consumed = True
+
+with (
+    TemporaryDirectory() as tmp_dir,
+    patch.object(server, "MODULES_DIR", Path(tmp_dir)),
+    patch("socket.getaddrinfo", return_value=[(None, None, None, "", ("8.8.8.8", 0))]),
+    patch("requests.Session.get", return_value=response) as get,
+    TestCase().assertLogs(server.logger, "INFO") as logs,
+):
+    source, error = server.prepare_remote_module_source(url)
+    assert error is None, error
+    assert source.module_path.read_bytes() == b"fixture"
+    assert get.call_count == 1, get.call_count
+    assert get.call_args.args[0] == "https://example.com/dir/fixture.mod", get.call_args
+    accepted = [line for line in logs.output if "is_safe_url: accepted" in line]
+    assert len(accepted) == 2, accepted
+    assert "before cache lookup" in accepted[0], accepted
+    assert "before HTTP fetch" in accepted[1], accepted
+PY
+then
+  pass "multiply encoded module URL keeps its outbound path and logs both validation stages"
+else
+  fail "multiply encoded module URL changed its outbound path"
+fi
+
 # The web image must not run its application or native converter as root.
 if [ "$(id -u)" -ne 0 ]; then
   pass "runtime process is non-root"
