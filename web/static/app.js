@@ -163,7 +163,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setupPlaylistControls();
   setupShareButton();
   setupDownloadButton();
-  loadExamples();
+  setupExampleButtons();
   loadVersionInfo();
   initializeFileInputAccept();
   createAutoplayOverlay();
@@ -1494,63 +1494,18 @@ async function handleAddUrlToPlaylist() {
   }
 }
 
-// Load Examples
-async function loadExamples() {
-  try {
-    const response = await fetch("/examples");
-    const examples = await response.json();
-
-    examples.forEach((example) => {
-      const card = document.createElement("div");
-      card.className = "example-card";
-
-      // Title
-      const h3 = document.createElement("h3");
-      h3.textContent = example.name;
-      card.appendChild(h3);
-
-      // Meta
-      const metaDiv = document.createElement("div");
-      metaDiv.className = "example-meta";
-
-      const formatSpan = document.createElement("span");
-      formatSpan.className = "format-badge";
-      formatSpan.textContent = example.format;
-      metaDiv.appendChild(formatSpan);
-
-      const durationSpan = document.createElement("span");
-      durationSpan.textContent = example.duration;
-      metaDiv.appendChild(durationSpan);
-
-      card.appendChild(metaDiv);
-
-      // Play button
-      const actions = document.createElement("div");
-      actions.className = "example-actions";
-
-      const playBtn = document.createElement("button");
-      playBtn.className = "btn btn-primary play-btn";
-      playBtn.setAttribute("type", "button");
-      playBtn.setAttribute("data-example-id", example.id);
-      playBtn.textContent = "▶ Play Now";
-      playBtn.addEventListener("click", () =>
-        handleExamplePlay(example, playBtn),
-      );
-      actions.appendChild(playBtn);
-
-      const addBtn = document.createElement("button");
-      addBtn.className = "btn btn-secondary add-playlist-btn";
-      addBtn.setAttribute("type", "button");
-      addBtn.textContent = "+ Add To Queue";
-      addBtn.addEventListener("click", () => handleExampleAddToPlaylist(example, addBtn));
-      actions.appendChild(addBtn);
-
-      card.appendChild(actions);
-
-      examplesGrid.appendChild(card);
-    });
-  } catch (error) {
-    console.error("Failed to load examples:", error);
+function setupExampleButtons() {
+  for (const card of examplesGrid.querySelectorAll(".example-card")) {
+    const example = {
+      name: card.querySelector("h3").textContent,
+      format: card.querySelector(".format-badge").textContent,
+      url: card.dataset.url,
+      sample_url: card.dataset.sampleUrl,
+    };
+    const playBtn = card.querySelector(".play-btn");
+    const addBtn = card.querySelector(".add-playlist-btn");
+    playBtn.addEventListener("click", () => handleExamplePlay(example, playBtn));
+    addBtn.addEventListener("click", () => handleExampleAddToPlaylist(example, addBtn));
   }
 }
 

@@ -38,7 +38,15 @@ from pathlib import Path
 from typing import Final
 
 import requests
-from flask import Flask, Response, jsonify, request, send_file, send_from_directory
+from flask import (
+    Flask,
+    Response,
+    jsonify,
+    render_template_string,
+    request,
+    send_file,
+    send_from_directory,
+)
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from werkzeug.exceptions import RequestEntityTooLarge  # type: ignore[import-not-found]
@@ -3169,16 +3177,22 @@ def _send_asset(
     return response
 
 
+@lru_cache(maxsize=1)
+def _render_index(_mtime_ns: int) -> bytes:
+    template = (STATIC_DIRECTORY / "index.html").read_text(encoding="utf-8")
+    return bytes(render_template_string(template, examples=EXAMPLES), "utf-8")
+
+
 @app.route("/")
+@app.route("/static/index.html")
 @limiter.exempt
 def index():
-    """Serve the main page with content-versioned asset URLs."""
+    """Serve the example cards and content-versioned asset URLs in the initial HTML."""
     stylesheet_version, _ = _static_asset_data(STYLESHEET, STYLESHEET.stat().st_mtime_ns)
     script_version, _ = _static_asset_data(PLAYER_SCRIPT, PLAYER_SCRIPT.stat().st_mtime_ns)
     config_version, _ = _client_config_data()
     content = (
-        (STATIC_DIRECTORY / "index.html")
-        .read_bytes()
+        _render_index((STATIC_DIRECTORY / "index.html").stat().st_mtime_ns)
         .replace(
             b'href="/static/style.css"',
             f'href="/static/style.css?v={stylesheet_version}"'.encode(),
