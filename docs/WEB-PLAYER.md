@@ -419,11 +419,10 @@ GET /examples
 
 ### Example Playback Workflow
 
-Examples are now played through the same conversion flow as any other URL-backed module:
+The server renders the built-in example cards in the homepage HTML. API clients can still use `GET /examples` to discover the catalog. Playing an example uses the same conversion flow as other URL-backed modules:
 
-1. `GET /examples` to discover the example metadata
-2. `POST /convert-url` with the example `url` and optional `sample_url`
-3. use the returned `play_url` to stream audio through `GET /play/{file_id}`
+1. `POST /convert-url` with the example `url` and optional `sample_url`
+2. Use the returned `play_url` to stream audio through `GET /play/{file_id}`
 
 Example:
 

@@ -25,7 +25,19 @@
       <section class="examples">
         <h2>🕹️ Try These Classics</h2>
         <div id="examples-grid" class="examples-grid">
-          <!-- Populated by JavaScript -->
+          {% for example in examples %}
+          <div class="example-card" data-url="{{ example.url }}" data-sample-url="{{ example.sample_url | default('') }}">
+            <h3>{{ example.name }}</h3>
+            <div class="example-meta">
+              <span class="format-badge">{{ example.format }}</span>
+              <span>{{ example.duration }}</span>
+            </div>
+            <div class="example-actions">
+              <button type="button" class="btn btn-primary play-btn" data-example-id="{{ example.id }}">▶ Play Now</button>
+              <button type="button" class="btn btn-secondary add-playlist-btn">+ Add To Queue</button>
+            </div>
+          </div>
+          {% endfor %}
         </div>
       </section>
 
