@@ -21,7 +21,7 @@
 #   .\test\check-code-quality.ps1 -Knip        # knip dead-code audit only
 #   .\test\check-code-quality.ps1 -KnipProduction # knip production dead-code audit only
 #   .\test\check-code-quality.ps1 -KnipProductionStrict # knip strict production audit only
-#   .\test\check-code-quality.ps1 -KnipNamespace # knip namespace export audit only
+#   .\test\check-code-quality.ps1 -KnipNamespace # knip namespace export and cycle audit only
 #   .\test\check-code-quality.ps1 -PlaywrightSync # Playwright tooling version sync only
 #   .\test\check-code-quality.ps1 -NodeQualitySync # Node quality helper image sync only
 #   .\test\check-code-quality.ps1 -PythonSync  # Python tooling version sync only
@@ -483,27 +483,27 @@ if ($KnipProductionStrict) {
     }
 }
 
-# knip namespace export audit
+# knip namespace export and cycle audit
 if ($KnipNamespace) {
     if (-not $PurgeCSS -and -not $Stylelint -and -not $ESLint -and -not $Knip -and -not $KnipProduction -and -not $KnipProductionStrict) {
         Write-GroupHeader "Frontend Checks"
         Write-SubgroupHeader "JavaScript Checks"
     }
-    Write-Header "knip - JavaScript Namespace Export Audit"
+    Write-Header "knip - JavaScript Namespace Export and Cycle Audit"
 
-    Write-Host "Running knip namespace export audit on /web/static and /test..."
+    Write-Host "Running knip namespace export and cycle audit on /web/static and /test..."
 
     $output = & docker run --rm `
         -v "${ProjectRoot}:/workspace" `
         --workdir /workspace/test `
-        node:26-alpine sh -lc "npm install -g knip@$KNIP_VERSION >/dev/null && knip --config knip.config.js --no-progress --treat-config-hints-as-errors --include nsExports,nsTypes --include-entry-exports" 2>&1
+        node:26-alpine sh -lc "npm install -g knip@$KNIP_VERSION >/dev/null && knip --config knip.config.js --no-progress --treat-config-hints-as-errors --include nsExports,nsTypes,cycles --include-entry-exports" 2>&1
 
     $exitCode = $LASTEXITCODE
 
     if ($exitCode -eq 0) {
-        Write-Result "knip namespace exports" 0
+        Write-Result "knip namespace exports and cycles" 0
     } else {
-        Write-Result "knip namespace exports" 1 $output
+        Write-Result "knip namespace exports and cycles" 1 $output
     }
 }
 

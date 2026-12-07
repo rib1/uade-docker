@@ -26,6 +26,7 @@ const toolingProjectFiles = ["./**/*.js", "./**/*.mjs"];
 module.exports = {
   entry: [...frontendEntries, ...toolingEntries],
   project: [...frontendProjectFiles, ...toolingProjectFiles],
+  rules: { cycles: "error" },
   ignore: [
     "../web/static/eslint.config.js",
     "./bench/conversion.js",

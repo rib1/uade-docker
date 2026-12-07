@@ -103,6 +103,7 @@ The quality suite covers:
 - HTML: `HTMLHint`
 - JavaScript dead code: `knip`
 - Runtime JavaScript dead code: `knip --production`
+- JavaScript circular dependencies: Knip's namespace audit includes `cycles` and fails when it finds a cycle.
 - Playwright tooling alignment: package/image sync check
 - Python formatting: `Black`
 - Python linting and formatting: `Ruff`
