@@ -22,7 +22,7 @@
 #   ./test/check-code-quality.sh --knip       # knip dead-code audit only
 #   ./test/check-code-quality.sh --knip-production # knip production dead-code audit only
 #   ./test/check-code-quality.sh --knip-production-strict # knip strict production audit only
-#   ./test/check-code-quality.sh --knip-namespace # knip namespace export audit only
+#   ./test/check-code-quality.sh --knip-namespace # knip namespace export and cycle audit only
 #   ./test/check-code-quality.sh --playwright-sync # Playwright tooling version sync only
 #   ./test/check-code-quality.sh --node-quality-sync # Node quality helper image sync only
 #   ./test/check-code-quality.sh --python-sync # Python tooling version sync only
@@ -678,31 +678,31 @@ if [ "$RUN_KNIP_PRODUCTION_STRICT" = true ]; then
     fi
 fi
 
-# knip namespace export audit
+# knip namespace export and cycle audit
 if [ "$RUN_KNIP_NAMESPACE" = true ]; then
     if [ "$RUN_PURGECSS" != true ] && [ "$RUN_STYLELINT" != true ] && [ "$RUN_ESLINT" != true ] && [ "$RUN_KNIP" != true ] && [ "$RUN_KNIP_PRODUCTION" != true ] && [ "$RUN_KNIP_PRODUCTION_STRICT" != true ]; then
         print_group_header "Frontend Checks"
         print_subgroup_header "JavaScript Checks"
     fi
-    print_header "knip - JavaScript Namespace Export Audit"
+    print_header "knip - JavaScript Namespace Export and Cycle Audit"
 
-    echo "Running knip namespace export audit on /web/static and /test..."
+    echo "Running knip namespace export and cycle audit on /web/static and /test..."
 
     if command -v knip >/dev/null 2>&1; then
-        OUTPUT=$(cd "${PROJECT_ROOT}/test" && knip --config knip.config.js --no-progress --treat-config-hints-as-errors --include nsExports,nsTypes --include-entry-exports 2>&1)
+        OUTPUT=$(cd "${PROJECT_ROOT}/test" && knip --config knip.config.js --no-progress --treat-config-hints-as-errors --include nsExports,nsTypes,cycles --include-entry-exports 2>&1)
         EXIT_CODE=$?
     else
         OUTPUT=$(docker run --rm \
                -v "${PROJECT_ROOT}:/workspace" \
                --workdir /workspace/test \
-               node:26-alpine sh -lc "npm install -g knip@${KNIP_VERSION} >/dev/null && knip --config knip.config.js --no-progress --treat-config-hints-as-errors --include nsExports,nsTypes --include-entry-exports" 2>&1)
+               node:26-alpine sh -lc "npm install -g knip@${KNIP_VERSION} >/dev/null && knip --config knip.config.js --no-progress --treat-config-hints-as-errors --include nsExports,nsTypes,cycles --include-entry-exports" 2>&1)
         EXIT_CODE=$?
     fi
 
     if [ $EXIT_CODE -eq 0 ]; then
-        print_result "knip namespace exports" 0
+        print_result "knip namespace exports and cycles" 0
     else
-        print_result "knip namespace exports" $EXIT_CODE "$OUTPUT"
+        print_result "knip namespace exports and cycles" $EXIT_CODE "$OUTPUT"
     fi
 fi
 
