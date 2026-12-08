@@ -4,10 +4,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Play Amiga music in your browser with UADE Web Player. Upload a module or open a URL, queue tracks, and download converted audio.">
   <title>UADE Web Player - Amiga Music in Your Browser</title>
   <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon.png">
   <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/client-config.js"></script>
+  <script defer src="/static/app.js"></script>
 </head>
 
 <body>
@@ -22,7 +25,19 @@
       <section class="examples">
         <h2>🕹️ Try These Classics</h2>
         <div id="examples-grid" class="examples-grid">
-          <!-- Populated by JavaScript -->
+          {% for example in examples %}
+          <div class="example-card" data-url="{{ example.url }}" data-sample-url="{{ example.sample_url | default('') }}">
+            <h3>{{ example.name }}</h3>
+            <div class="example-meta">
+              <span class="format-badge">{{ example.format }}</span>
+              <span>{{ example.duration }}</span>
+            </div>
+            <div class="example-actions">
+              <button type="button" class="btn btn-primary play-btn" data-example-id="{{ example.id }}">▶ Play Now</button>
+              <button type="button" class="btn btn-secondary add-playlist-btn">+ Add To Queue</button>
+            </div>
+          </div>
+          {% endfor %}
         </div>
       </section>
 
@@ -211,8 +226,6 @@
     </footer>
   </div>
 
-  <script src="/client-config.js"></script>
-  <script src="/static/app.js"></script>
 </body>
 
 </html>

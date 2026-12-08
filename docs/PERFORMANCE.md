@@ -403,8 +403,8 @@ Implemented fixes and outcomes:
     - it removes playback-side WAV-to-FLAC promotion as a performance concern on the steady-state path
     - it makes cross-instance cache behavior easier to reason about because conversion and playback both converge on the same artifact format
 - Frontend example playback now uses `/convert-url`
-  - the legacy `/play-example/<example_id>` route has been removed, and example playback now goes through the same `/examples` -> `/convert-url` -> `/play/<file_id>` path as other URL-backed playback
-  - example cards resolve metadata from `/examples` and then call `/convert-url` directly, just like other URL-backed playback flows
+  - the legacy `/play-example/<example_id>` route was removed. Example playback uses `/convert-url` and `/play/<file_id>` like other URL-backed playback
+  - the homepage renders example metadata in the initial HTML to prevent the cards from shifting the upload section after paint. `/examples` remains available to API clients
   - reasoning:
     - this keeps the main playback path conceptually read-only: prepare audio through conversion, then serve it through `/play/<file_id>`
     - it removes one special backend route from the hot user flow and makes example playback follow the same conversion contract as shared URLs and queued tracks
