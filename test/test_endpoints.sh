@@ -2328,6 +2328,43 @@ test_security_headers_and_health_disclosure() {
     echo ""
 }
 
+test_cli_guide() {
+    echo "--- Testing Terminal API Guide ---"
+
+    local headers guide alternate_guide alternate_base
+    headers=$(curl --fail --silent --show-error --max-time 10 --head "$BASE_URL/cli")
+    guide=$(curl --fail --silent --show-error --max-time 10 "$BASE_URL/cli")
+    if ! grep -qi '^Content-Type: text/plain; charset=utf-8' <<< "$headers" ||
+        ! grep -Fq "base='$BASE_URL'" <<< "$guide" ||
+        ! grep -Fq 'PowerShell: add $ before base and module.' <<< "$guide" ||
+        ! grep -Fq "curl \"\$base/examples\"" <<< "$guide" ||
+        ! grep -Fq "echo \"\$module\" | curl --json \"@-\" \"\$base/probe-url\"" <<< "$guide" ||
+        ! grep -Fq "echo \"\$module\" | curl --json \"@-\" \"\$base/convert-url\"" <<< "$guide" ||
+        ! grep -Fq "curl --form \"file=@my-song.mod\" \"\$base/upload\"" <<< "$guide" ||
+        ! grep -Fq 'download_url' <<< "$guide"; then
+        echo "ERROR: Expected a plain-text guide with curl examples."
+        echo "$headers"
+        echo "$guide"
+        exit 1
+    fi
+
+    alternate_base="${BASE_URL%%://*}://terminal-guide.example.test:8080"
+    alternate_guide=$(curl --fail --silent --show-error --max-time 10 \
+        -H 'Host: terminal-guide.example.test:8080' "$BASE_URL/cli")
+    if ! grep -Fxq "  base='$alternate_base'" <<< "$alternate_guide"; then
+        echo "ERROR: Expected the base variable to use the request host and port."
+        exit 1
+    fi
+
+    if ! awk 'length > 80 { print; over = 1 } END { exit (over || NR > 24) }' <<< "$alternate_guide"; then
+        echo "ERROR: CLI guide should fit an 80-column, 24-line terminal."
+        exit 1
+    fi
+
+    echo "SUCCESS: CLI guide returned plain text and portable API examples."
+    echo ""
+}
+
 # Verify managed-artifact boundaries and reject unsupported range forms.
 test_download_safety_and_advanced_ranges() {
     echo "--- Testing Download Safety And Advanced Ranges ---"
@@ -3089,6 +3126,7 @@ PY
 test_gunicorn_http_framing_and_keepalive
 test_health_endpoint
 test_security_headers_and_health_disclosure
+test_cli_guide
 test_download_safety_and_advanced_ranges
 test_client_config_consistency
 test_client_config_disables_queue_cap_in_app_js

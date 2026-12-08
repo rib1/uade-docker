@@ -267,6 +267,8 @@ numbered subtune buttons continue to jump directly to the selected subtune.
 
 ## API Reference
 
+Open `/cli` for plain-text curl examples for listing tracks, probing and converting modules, and downloading the resulting audio. The guide fills in the base URL from the request. The examples pipe JSON to curl and work in Bash and PowerShell. Use `curl.exe` if PowerShell maps `curl` to an alias.
+
 The web player provides a REST API for programmatic access:
 
 ### Health Check
