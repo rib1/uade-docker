@@ -1266,6 +1266,7 @@ def should_skip_request_cleanup(path):
     """Return True for request paths that should stay on the fast path."""
     return path in {
         "/",
+        "/cli",
         "/client-config.js",
         "/examples",
         "/favicon.ico",
@@ -3225,6 +3226,42 @@ def player_static_asset(filename: str, mimetype: str):
         compress=True,
         last_modified=asset_stat.st_mtime,
     )
+
+
+@app.route("/cli")
+@limiter.exempt
+def cli_guide():
+    """Provide copy-pasteable API examples as plain text."""
+    host = request.host
+    if not re.fullmatch(r"[a-zA-Z0-9.:\[\]-]+", host):
+        return Response("Invalid host.\n", status=400, mimetype="text/plain")
+    scheme = "https" if request.is_secure or os.getenv("K_SERVICE") else "http"
+    base_url = f"{scheme}://{host}"
+    example = next(
+        (track for track in EXAMPLES if track["id"] == "lizardking-doskpop"), EXAMPLES[0]
+    )
+    example_url = json.dumps(example["url"])
+    content = f"""UADE Web Player | Amiga music API
+Browser: {base_url}/
+
+Setup for {example["name"]}
+PowerShell: add $ before base and module. Use curl.exe if curl is an alias.
+  base='{base_url}'
+  module='{{"url":
+ {example_url}}}'
+
+API examples (either shell)
+  curl "$base/examples"
+  echo "$module" | curl --json "@-" "$base/probe-url"
+  echo "$module" | curl --json "@-" "$base/convert-url"
+  curl --form "file=@my-song.mod" "$base/upload"
+  curl "$base/health"
+
+Replace /download/FILE_ID with the returned download_url.
+  curl --fail -OJ "$base/download/FILE_ID"
+  For files over 20 MiB, use the web player or ranged requests.
+"""
+    return Response(content, mimetype="text/plain")
 
 
 @app.route("/favicon.ico")
