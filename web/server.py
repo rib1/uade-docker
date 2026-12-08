@@ -8,6 +8,7 @@ Cloud-ready with proper logging, error handling, stateless caching, and cleanup
 
 import errno
 import fnmatch
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -31,12 +32,21 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
-from functools import wraps
+from functools import lru_cache, wraps
+from io import BytesIO
 from pathlib import Path
 from typing import Final
 
 import requests
-from flask import Flask, Response, jsonify, request, send_from_directory
+from flask import (
+    Flask,
+    Response,
+    jsonify,
+    render_template_string,
+    request,
+    send_file,
+    send_from_directory,
+)
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from werkzeug.exceptions import RequestEntityTooLarge  # type: ignore[import-not-found]
@@ -49,6 +59,10 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 app = Flask(__name__, static_folder="static")
+STATIC_DIRECTORY: Final = Path(app.root_path) / "static"
+STYLESHEET: Final = STATIC_DIRECTORY / "style.css"
+PLAYER_SCRIPT: Final = STATIC_DIRECTORY / "app.js"
+VERSIONED_ASSET_CACHE_SECONDS: Final = 31_536_000
 START_TIME: Final = time.time()
 STARTED_AT: Final = datetime.fromtimestamp(START_TIME, UTC)
 CLEANUP_TIMESTAMPS: dict[str, datetime | None] = {"local": None, "cache": None}
@@ -3108,11 +3122,109 @@ def process_audio_conversion(
         )
 
 
+@lru_cache(maxsize=2)
+def _static_asset_data(path: Path, _mtime_ns: int) -> tuple[str, bytes]:
+    # Key cached files by mtime so edits are visible in development.
+    content = path.read_bytes()
+    return hashlib.sha256(content).hexdigest(), content
+
+
+@lru_cache(maxsize=3)
+def _gzip_asset(content: bytes) -> tuple[bytes, str]:
+    compressed = gzip.compress(content, mtime=0)
+    return compressed, hashlib.sha256(compressed).hexdigest()
+
+
+def _client_config_data() -> tuple[str, bytes]:
+    config_payload = json.dumps(
+        {
+            "queueDropFileLimit": QUEUE_DROP_FILE_LIMIT if rate_limit_enabled else None,
+            "rateLimitingEnabled": rate_limit_enabled,
+        },
+        separators=(",", ":"),
+    )
+    content = f"window.__UADE_CONFIG__ = Object.freeze({config_payload});\n".encode()
+    return hashlib.sha256(content).hexdigest(), content
+
+
+def _send_asset(
+    content: bytes,
+    mimetype: str,
+    *,
+    version: str | None = None,
+    compress: bool = False,
+    last_modified: float | None = None,
+):
+    encodings = request.accept_encodings
+    use_gzip = compress and encodings.best_match(("gzip", "identity")) == "gzip"
+    if use_gzip:
+        content, etag = _gzip_asset(content)
+    else:
+        # Identity is acceptable by default. An explicit identity value overrides a wildcard.
+        qualities = {coding.lower(): quality for coding, quality in reversed(encodings)}
+        if qualities.get("identity", qualities.get("*", 1)) == 0:
+            return Response(status=406, headers={"Vary": "Accept-Encoding"})
+        etag = version or hashlib.sha256(content).hexdigest()
+    version_matches = version is not None and request.args.get("v") == version
+    response = send_file(
+        BytesIO(content),
+        mimetype=mimetype,
+        etag=etag,
+        last_modified=last_modified,
+        max_age=VERSIONED_ASSET_CACHE_SECONDS if version_matches else None,
+    )
+    if version_matches:
+        response.cache_control.immutable = True
+    response.vary.add("Accept-Encoding")
+    if use_gzip:
+        response.headers["Content-Encoding"] = "gzip"
+    return response
+
+
+@lru_cache(maxsize=1)
+def _render_index(_mtime_ns: int) -> bytes:
+    template = (STATIC_DIRECTORY / "index.html").read_text(encoding="utf-8")
+    return bytes(render_template_string(template, examples=EXAMPLES), "utf-8")
+
+
 @app.route("/")
+@app.route("/static/index.html")
 @limiter.exempt
 def index():
-    """Serve main page"""
-    return send_from_directory("static", "index.html")
+    """Serve the example cards and content-versioned asset URLs in the initial HTML."""
+    stylesheet_version, _ = _static_asset_data(STYLESHEET, STYLESHEET.stat().st_mtime_ns)
+    script_version, _ = _static_asset_data(PLAYER_SCRIPT, PLAYER_SCRIPT.stat().st_mtime_ns)
+    config_version, _ = _client_config_data()
+    content = (
+        _render_index((STATIC_DIRECTORY / "index.html").stat().st_mtime_ns)
+        .replace(
+            b'href="/static/style.css"',
+            f'href="/static/style.css?v={stylesheet_version}"'.encode(),
+            1,
+        )
+        .replace(
+            b'src="/client-config.js"', f'src="/client-config.js?v={config_version}"'.encode(), 1
+        )
+        .replace(b'src="/static/app.js"', f'src="/static/app.js?v={script_version}"'.encode(), 1)
+    )
+    return _send_asset(content, "text/html", compress=True)
+
+
+@app.route("/static/style.css", defaults={"filename": "style.css", "mimetype": "text/css"})
+@app.route("/static/app.js", defaults={"filename": "app.js", "mimetype": "application/javascript"})
+@limiter.exempt
+def player_static_asset(filename: str, mimetype: str):
+    """Serve the player stylesheet or script with gzip and content-versioned caching."""
+    path = STATIC_DIRECTORY / filename
+    asset_stat = path.stat()
+    version, content = _static_asset_data(path, asset_stat.st_mtime_ns)
+    return _send_asset(
+        content,
+        mimetype,
+        version=version,
+        compress=True,
+        last_modified=asset_stat.st_mtime,
+    )
 
 
 @app.route("/favicon.ico")
@@ -3148,18 +3260,8 @@ def get_supported_extensions():
 @limiter.exempt
 def client_config_js():
     """Expose small runtime config values for the static client."""
-    client_queue_drop_limit = QUEUE_DROP_FILE_LIMIT if rate_limit_enabled else None
-    config_payload = json.dumps(
-        {
-            "queueDropFileLimit": client_queue_drop_limit,
-            "rateLimitingEnabled": rate_limit_enabled,
-        },
-        separators=(",", ":"),
-    )
-    return Response(
-        f"window.__UADE_CONFIG__ = Object.freeze({config_payload});\n",
-        mimetype="application/javascript",
-    )
+    version, content = _client_config_data()
+    return _send_asset(content, "application/javascript", version=version)
 
 
 @app.route("/health")

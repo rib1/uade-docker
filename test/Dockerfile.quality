@@ -16,12 +16,12 @@ COPY --from=node /usr/local/lib/node_modules/ /usr/local/lib/node_modules/
 RUN apk add --no-cache \
     bash=~5.3 \
     grep=~3.12 \
-    findutils=~4.10.0 \
+    findutils=~4.11.0 \
     coreutils=~9.11 \
     libatomic=~15.2.0 \
     curl=~8.23 \
     shellcheck=~0.11 \
-    docker-cli=~29.9 \
+    docker-cli=~29.10 \
     && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 

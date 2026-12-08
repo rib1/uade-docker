@@ -168,6 +168,17 @@ async function main() {
   });
 
   try {
+    const staticPage = await browser.newPage({ javaScriptEnabled: false });
+    try {
+      await staticPage.goto(accessibilityScenarios[0].url);
+      await staticPage.locator(".example-card .play-btn[data-example-id]").first().waitFor({
+        state: "visible",
+        timeout: 5000,
+      });
+    } finally {
+      await staticPage.close();
+    }
+
     await verifyQueueButtonLayout(browser, accessibilityScenarios[0].url);
     await verifyMediaSessionNavigation(browser, accessibilityScenarios[0].url);
     await verifyMotionAndStatusAnnouncements(browser);
