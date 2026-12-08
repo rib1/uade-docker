@@ -3155,10 +3155,15 @@ def _send_asset(
     compress: bool = False,
     last_modified: float | None = None,
 ):
-    use_gzip = compress and request.accept_encodings.best_match(("gzip", "identity")) == "gzip"
+    encodings = request.accept_encodings
+    use_gzip = compress and encodings.best_match(("gzip", "identity")) == "gzip"
     if use_gzip:
         content, etag = _gzip_asset(content)
     else:
+        # Identity is acceptable by default. An explicit identity value overrides a wildcard.
+        qualities = {coding.lower(): quality for coding, quality in reversed(encodings)}
+        if qualities.get("identity", qualities.get("*", 1)) == 0:
+            return Response(status=406, headers={"Vary": "Accept-Encoding"})
         etag = version or hashlib.sha256(content).hexdigest()
     version_matches = version is not None and request.args.get("v") == version
     response = send_file(
@@ -3170,8 +3175,7 @@ def _send_asset(
     )
     if version_matches:
         response.cache_control.immutable = True
-    if compress:
-        response.vary.add("Accept-Encoding")
+    response.vary.add("Accept-Encoding")
     if use_gzip:
         response.headers["Content-Encoding"] = "gzip"
     return response
