@@ -3130,22 +3130,63 @@ def _static_asset_data(path: Path, _mtime_ns: int) -> tuple[str, bytes]:
     return hashlib.sha256(content).hexdigest(), content
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=8)
 def _gzip_asset(content: bytes) -> tuple[bytes, str]:
     compressed = gzip.compress(content, mtime=0)
     return compressed, hashlib.sha256(compressed).hexdigest()
 
 
-def _client_config_data() -> tuple[str, bytes]:
+@lru_cache(maxsize=2)
+def _cached_client_config_data(
+    queue_drop_file_limit: int,
+    *,
+    rate_limit_is_enabled: bool,
+) -> tuple[str, bytes]:
     config_payload = json.dumps(
         {
-            "queueDropFileLimit": QUEUE_DROP_FILE_LIMIT if rate_limit_enabled else None,
-            "rateLimitingEnabled": rate_limit_enabled,
+            "queueDropFileLimit": queue_drop_file_limit if rate_limit_is_enabled else None,
+            "rateLimitingEnabled": rate_limit_is_enabled,
         },
         separators=(",", ":"),
     )
     content = f"window.__UADE_CONFIG__ = Object.freeze({config_payload});\n".encode()
     return hashlib.sha256(content).hexdigest(), content
+
+
+def _client_config_data() -> tuple[str, bytes]:
+    return _cached_client_config_data(
+        QUEUE_DROP_FILE_LIMIT,
+        rate_limit_is_enabled=rate_limit_enabled,
+    )
+
+
+def _version_info_parts() -> list[dict[str, str]]:
+    """Build static footer version metadata for initial HTML rendering."""
+    parts: list[dict[str, str]] = []
+    if UADE_VERSION and UADE_VERSION != "unknown":
+        parts.append({"type": "text", "value": f"UADE {UADE_VERSION}"})
+
+    if get_app_mode() == "development":
+        parts.append({"type": "text", "value": "dev mode"})
+    elif GIT_COMMIT and GIT_COMMIT != "unknown":
+        encoded_commit = urllib.parse.quote(GIT_COMMIT, safe="")
+        parts.append(
+            {
+                "type": "link",
+                "value": f"Web {GIT_COMMIT[:7]}",
+                "href": f"https://github.com/rib1/uade-docker/commit/{encoded_commit}",
+            }
+        )
+
+    if IMAGE_BUILD_TIME and IMAGE_BUILD_TIME != "unknown":
+        parts.append(
+            {
+                "type": "time",
+                "value": IMAGE_BUILD_TIME,
+                "datetime": IMAGE_BUILD_TIME,
+            }
+        )
+    return parts
 
 
 def _send_asset(
@@ -3182,31 +3223,50 @@ def _send_asset(
     return response
 
 
-@lru_cache(maxsize=1)
-def _render_index(_mtime_ns: int) -> bytes:
+@lru_cache(maxsize=2)
+def _render_index(
+    _index_mtime_ns: int,
+    stylesheet_version: str,
+    script_version: str,
+    config_version: str,
+) -> bytes:
     template = (STATIC_DIRECTORY / "index.html").read_text(encoding="utf-8")
-    return bytes(render_template_string(template, examples=EXAMPLES), "utf-8")
+    rendered = bytes(
+        render_template_string(template, examples=EXAMPLES, version_parts=_version_info_parts()),
+        "utf-8",
+    )
+    return (
+        rendered.replace(
+            b'href="/static/style.css"',
+            f'href="/static/style.css?v={stylesheet_version}"'.encode(),
+            1,
+        )
+        .replace(
+            b'src="/client-config.js"',
+            f'src="/client-config.js?v={config_version}"'.encode(),
+            1,
+        )
+        .replace(
+            b'src="/static/app.js"',
+            f'src="/static/app.js?v={script_version}"'.encode(),
+            1,
+        )
+    )
 
 
 @app.route("/")
 @app.route("/static/index.html")
 @limiter.exempt
 def index():
-    """Serve the example cards and content-versioned asset URLs in the initial HTML."""
+    """Serve the example cards, version footer, and content-versioned asset URLs in initial HTML."""
     stylesheet_version, _ = _static_asset_data(STYLESHEET, STYLESHEET.stat().st_mtime_ns)
     script_version, _ = _static_asset_data(PLAYER_SCRIPT, PLAYER_SCRIPT.stat().st_mtime_ns)
     config_version, _ = _client_config_data()
-    content = (
-        _render_index((STATIC_DIRECTORY / "index.html").stat().st_mtime_ns)
-        .replace(
-            b'href="/static/style.css"',
-            f'href="/static/style.css?v={stylesheet_version}"'.encode(),
-            1,
-        )
-        .replace(
-            b'src="/client-config.js"', f'src="/client-config.js?v={config_version}"'.encode(), 1
-        )
-        .replace(b'src="/static/app.js"', f'src="/static/app.js?v={script_version}"'.encode(), 1)
+    content = _render_index(
+        (STATIC_DIRECTORY / "index.html").stat().st_mtime_ns,
+        stylesheet_version,
+        script_version,
+        config_version,
     )
     return _send_asset(content, "text/html", compress=True)
 

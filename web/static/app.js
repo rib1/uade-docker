@@ -164,7 +164,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setupShareButton();
   setupDownloadButton();
   setupExampleButtons();
-  loadVersionInfo();
+  formatVersionBuildTime();
   initializeFileInputAccept();
   createAutoplayOverlay();
 
@@ -2644,97 +2644,28 @@ function createAutoplayOverlay() {
   });
 }
 
-// Load Version Info
-async function loadVersionInfo() {
-  try {
-    const response = await fetch("/health");
-    const data = await response.json();
-    const versionElement = document.getElementById("version-info");
-    const hasUadeVersion = data.uade_version && data.uade_version !== "unknown";
-    const hasBuildTime = data.image_build_time && data.image_build_time !== "unknown";
-    const isDevelopmentMode = data.mode === "development";
-    const hasGitVersion =
-      !isDevelopmentMode && data.version && data.version !== "unknown";
-    let formattedBuildTime = data.image_build_time;
-
-    if (hasBuildTime) {
-      const buildTime = new Date(data.image_build_time);
-      if (!Number.isNaN(buildTime.getTime())) {
-        const year = String(buildTime.getFullYear());
-        const month = String(buildTime.getMonth() + 1).padStart(2, "0");
-        const day = String(buildTime.getDate()).padStart(2, "0");
-        const hours = String(buildTime.getHours()).padStart(2, "0");
-        const minutes = String(buildTime.getMinutes()).padStart(2, "0");
-        const seconds = String(buildTime.getSeconds()).padStart(2, "0");
-        formattedBuildTime = `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
-      }
-    }
-
-    const parts = [];
-
-    if (hasUadeVersion) {
-      parts.push({
-        type: "text",
-        value: `UADE ${data.uade_version}`,
-      });
-    }
-
-    if (isDevelopmentMode) {
-      parts.push({
-        type: "text",
-        value: "dev mode",
-      });
-    } else if (hasGitVersion) {
-      parts.push({
-        type: "link",
-        value: `Web ${data.version.substring(0, 7)}`,
-        href: `https://github.com/rib1/uade-docker/commit/${encodeURIComponent(data.version)}`,
-      });
-    }
-
-    if (hasBuildTime) {
-      parts.push({
-        type: "time",
-        value: formattedBuildTime,
-        dateTime: data.image_build_time,
-      });
-    }
-
-    if (parts.length > 0) {
-      versionElement.textContent = "";
-      parts.forEach((part, index) => {
-        if (index > 0) {
-          versionElement.appendChild(document.createTextNode(" • "));
-        }
-
-        if (part.type === "link") {
-          const link = document.createElement("a");
-          link.href = part.href;
-          link.target = "_blank";
-          link.style.color = "#666";
-          link.style.textDecoration = "none";
-          link.textContent = part.value;
-          versionElement.appendChild(link);
-          return;
-        }
-
-        if (part.type === "time") {
-          const buildTimeElement = document.createElement("time");
-          buildTimeElement.dateTime = part.dateTime;
-          buildTimeElement.title = part.dateTime;
-          buildTimeElement.textContent = part.value;
-          versionElement.appendChild(buildTimeElement);
-          return;
-        }
-
-        versionElement.appendChild(document.createTextNode(part.value));
-      });
-
-    } else {
-      versionElement.textContent = "";
-    }
-  } catch (error) {
-    console.error("Failed to load version info:", error);
-    document.getElementById("version-info").textContent = "";
+// Localize server-rendered build timestamp without an extra /health fetch
+function formatVersionBuildTime() {
+  const buildTimeElement = document.querySelector("#version-info time[datetime]");
+  if (!buildTimeElement) {
+    return;
   }
+
+  const rawBuildTime = buildTimeElement.getAttribute("datetime");
+  if (!rawBuildTime) {
+    return;
+  }
+
+  const buildTime = new Date(rawBuildTime);
+  if (Number.isNaN(buildTime.getTime())) {
+    return;
+  }
+
+  const year = String(buildTime.getFullYear());
+  const month = String(buildTime.getMonth() + 1).padStart(2, "0");
+  const day = String(buildTime.getDate()).padStart(2, "0");
+  const hours = String(buildTime.getHours()).padStart(2, "0");
+  const minutes = String(buildTime.getMinutes()).padStart(2, "0");
+  const seconds = String(buildTime.getSeconds()).padStart(2, "0");
+  buildTimeElement.textContent = `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
 }
