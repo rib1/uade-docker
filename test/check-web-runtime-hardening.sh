@@ -215,6 +215,75 @@ with patch.object(server.time, "monotonic", side_effect=lambda: clock[0]):
         assert client.get("/multi", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 429
         assert len(multi_limiter._buckets) <= 2
         assert len(multi_limiter._expiry_heap) == len(multi_limiter._buckets)
+
+# Verify 5 concurrent /probe-url or /convert-url requests from a shared IP stay within
+# the 10/minute quota across a 16s download using the actual DOWNLOAD_PROCESSING_RETRY_DELAYS_MS
+# from app.js.
+import re
+from pathlib import Path
+
+app_js_text = Path("/app/static/app.js").read_text(encoding="utf-8")
+retry_match = re.search(
+    r"const\s+DOWNLOAD_PROCESSING_RETRY_DELAYS_MS\s*=\s*\[([^\]]+)\]",
+    app_js_text,
+)
+assert retry_match is not None, "DOWNLOAD_PROCESSING_RETRY_DELAYS_MS not found in app.js"
+download_retry_delays_s = [
+    int(tok.strip()) / 1000.0 for tok in retry_match.group(1).split(",") if tok.strip()
+]
+assert download_retry_delays_s, "DOWNLOAD_PROCESSING_RETRY_DELAYS_MS must not be empty"
+
+quota_app = Flask(__name__)
+quota_limiter = server.InMemoryRateLimiter(
+    server.rate_limit_client_ip,
+    app=quota_app,
+    default_limits=("200 per hour",),
+)
+download_complete_at = 16.0
+quota_clock = [0.0]
+
+
+@quota_app.route("/probe-url", methods=["POST"])
+@quota_limiter.limit(f"{server.CONVERSION_RATE_LIMIT_PER_MINUTE} per minute")
+def simulated_probe_url():
+    if quota_clock[0] + server.DOWNLOAD_LOCK_WAIT_SECONDS < download_complete_at:
+        return server.processing_response("Download in progress.")
+    return server.json_response({"ok": True, "playable": True, "module_name": "fixture"}, 200)
+
+
+@quota_app.route("/convert-url", methods=["POST"])
+@quota_limiter.limit(f"{server.CONVERSION_RATE_LIMIT_PER_MINUTE} per minute")
+def simulated_convert_url():
+    if quota_clock[0] + server.DOWNLOAD_LOCK_WAIT_SECONDS < download_complete_at:
+        return server.processing_response("Download in progress.")
+    return server.json_response({"success": True, "file_id": "a" * 32}, 200)
+
+
+with patch.object(server.time, "monotonic", side_effect=lambda: quota_clock[0]):
+    with quota_app.test_client() as client:
+        for idx, route_path in enumerate(("/probe-url", "/convert-url")):
+            shared_ip = {"X-Forwarded-For": f"203.0.113.{77 + idx}"}
+            quota_clock[0] = 0.0
+            assert client.post(route_path, headers=shared_ip).status_code == 409
+            pending_followers = 4
+            for _ in range(pending_followers):
+                assert client.post(route_path, headers=shared_ip).status_code == 409
+
+            current_time = float(server.DOWNLOAD_LOCK_WAIT_SECONDS)
+            for delay_s in download_retry_delays_s:
+                current_time += delay_s
+                quota_clock[0] = current_time
+                next_pending = 0
+                for _ in range(pending_followers):
+                    resp = client.post(route_path, headers=shared_ip)
+                    assert resp.status_code in (200, 409), (route_path, current_time, resp.status_code)
+                    if resp.status_code == 409:
+                        next_pending += 1
+                pending_followers = next_pending
+                if pending_followers == 0:
+                    break
+                current_time += float(server.DOWNLOAD_LOCK_WAIT_SECONDS)
+            assert pending_followers == 0, f"{route_path} followers did not succeed within retry schedule"
 PY
 then
   pass "rate limiter separates clients behind a trusted proxy and ignores untrusted addresses"
@@ -256,6 +325,7 @@ with (
     assert len(accepted) == 2, accepted
     assert "before cache lookup" in accepted[0], accepted
     assert "before HTTP fetch" in accepted[1], accepted
+    assert get.call_args.kwargs.get("timeout") == server.REMOTE_HTTP_TIMEOUT, get.call_args
 
 # Early-exit validation must reject syntax/whitespace/length/literal-semicolon errors without DNS
 # or HTTP, while still allowing percent-encoded semicolons (%3B) in filenames.
@@ -314,6 +384,50 @@ with patch.object(
         resp = client.get("/play/not-a-real-file-id")
         assert resp.status_code == 404
         assert "File not found or forbidden" in resp.get_data(as_text=True)
+
+# Request-triggered local cleanup must never block when LOCAL_CLEANUP_LOCK is held
+# (run on a second thread with a bounded join so a blocking regression fails instead of deadlocking),
+# and download_module must return a retryable 409 within the short wait budget.
+import threading
+
+cleanup_errors = []
+
+
+def invoke_request_cleanup():
+    try:
+        server.run_local_cleanup_locked(source="request")
+    except Exception as exc:  # pragma: no cover - defensive test capture
+        cleanup_errors.append(exc)
+
+
+with server.LOCAL_CLEANUP_LOCK:
+    with patch.object(
+        server, "_cleanup_old_files_impl", side_effect=AssertionError("cleanup should not run")
+    ):
+        worker = threading.Thread(target=invoke_request_cleanup, daemon=True)
+        worker.start()
+        worker.join(timeout=2.0)
+        assert not worker.is_alive(), "request-triggered local cleanup blocked on held lock"
+        assert not cleanup_errors, cleanup_errors
+
+with TemporaryDirectory() as tmp_dir, server.app.app_context():
+    cached_path = Path(tmp_dir) / "test.mod_deadbeef"
+    lock_path = cached_path.with_suffix(f"{cached_path.suffix}.lock")
+    lock_path.touch()
+    started = server.time.monotonic()
+    hit, err = server.download_module(
+        "https://example.com/test.mod",
+        cached_path,
+        cache_label="module",
+        external_label="module",
+        wait_seconds=0.3,
+    )
+    elapsed = server.time.monotonic() - started
+    assert not hit and err is not None
+    assert err.status_code == 409
+    assert elapsed < 1.5, elapsed
+    payload = err.get_json()
+    assert payload["status"] == "processing" and payload["retryable"] is True
 PY
 then
   pass "multiply encoded module URL keeps its outbound path and logs both validation stages"

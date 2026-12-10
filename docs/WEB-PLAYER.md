@@ -357,6 +357,7 @@ Typical response:
 ```
 
 This endpoint is used by the queue UI to confirm that a remote module is playable before adding it.
+If another request is already downloading the exact same remote URL and exceeds the brief wait budget, the endpoint returns a retryable HTTP `409 Conflict` (`status: "processing"`, `retryable: true`) just like `/convert-url`.
 If the fetched remote content is reachable but not a supported module or archive, the endpoint
 returns HTTP `400` with `ok: false`, `playable: false`, and the same stable invalid-module error
 message used by `/convert-url`.

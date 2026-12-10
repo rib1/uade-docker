@@ -288,7 +288,15 @@ DOWNLOAD_RATE_LIMIT: Final = int(os.getenv("DOWNLOAD_RATE_LIMIT", "6"))  # downl
 CONVERSION_RATE_LIMIT_PER_MINUTE: Final = int(os.getenv("CONVERSION_RATE_LIMIT_PER_MINUTE", "10"))
 CONVERSION_TIMEOUT_SECONDS: Final = int(os.getenv("CONVERSION_TIMEOUT_SECONDS", "300"))
 CONVERSION_LOCK_POLL_SECONDS: Final = 1
+LOCAL_LOCK_POLL_SECONDS: Final = 0.2
+REMOTE_HTTP_CONNECT_TIMEOUT_SECONDS: Final = 5
+REMOTE_HTTP_READ_TIMEOUT_SECONDS: Final = 20
+REMOTE_HTTP_TIMEOUT: Final = (
+    REMOTE_HTTP_CONNECT_TIMEOUT_SECONDS,
+    REMOTE_HTTP_READ_TIMEOUT_SECONDS,
+)
 DUPLICATE_CONVERSION_WAIT_SECONDS: Final = int(os.getenv("DUPLICATE_CONVERSION_WAIT_SECONDS", "2"))
+DOWNLOAD_LOCK_WAIT_SECONDS: Final = 5
 MAX_CONCURRENT_CONVERSIONS: Final = max(1, int(os.getenv("MAX_CONCURRENT_CONVERSIONS", "2")))
 PROBE_UPLOAD_RATE_LIMIT_PER_MINUTE: Final = int(
     os.getenv("PROBE_UPLOAD_RATE_LIMIT_PER_MINUTE", "40")
@@ -1493,11 +1501,15 @@ def run_local_cleanup_locked(*, source):
     """
     Run local cleanup while serializing concurrent local cleanup requests.
 
-    Request-triggered cleanup obeys the cleanup interval gate. Manual cleanup
-    requests share the same lock but bypass the interval so test and explicit
+    Request-triggered cleanup obeys the cleanup interval gate and never blocks
+    concurrent request threads if another thread is already cleaning up. Manual
+    cleanup requests share the same lock and wait so test and explicit
     maintenance flows can force an immediate run.
     """
-    with LOCAL_CLEANUP_LOCK:
+    blocking = source != "request"
+    if not LOCAL_CLEANUP_LOCK.acquire(blocking=blocking):
+        return
+    try:
         now = time.monotonic()
         last_check = LOCAL_CLEANUP_STATE["last_check_monotonic"]
         elapsed = now - last_check
@@ -1519,6 +1531,8 @@ def run_local_cleanup_locked(*, source):
         else:
             logger.info("Running local cleanup from manual trigger")
         _cleanup_old_files_impl()
+    finally:
+        LOCAL_CLEANUP_LOCK.release()
 
 
 def maybe_run_local_cleanup():
@@ -1649,10 +1663,11 @@ def _wait_for_managed_file(file_path, *, timeout_seconds=DUPLICATE_CONVERSION_WA
     """Wait briefly for a managed local file to appear after a concurrent replace/rebuild."""
     deadline = time.monotonic() + timeout_seconds
     file_path = Path(file_path)
+    poll_interval = min(CONVERSION_LOCK_POLL_SECONDS, LOCAL_LOCK_POLL_SECONDS)
     while time.monotonic() < deadline:
         if file_path.exists():
             return True
-        time.sleep(CONVERSION_LOCK_POLL_SECONDS)
+        time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
     return file_path.exists()
 
 
@@ -2936,8 +2951,13 @@ def wait_for_conversion(
 ):
     """Wait briefly for an in-flight same-hash conversion to complete."""
     logger.info(f"Conversion for {cache_hash} is in progress, waiting...")
-    poll_count = max(1, DUPLICATE_CONVERSION_WAIT_SECONDS // CONVERSION_LOCK_POLL_SECONDS)
-    for _ in range(poll_count):
+    poll_interval = (
+        min(CONVERSION_LOCK_POLL_SECONDS, LOCAL_LOCK_POLL_SECONDS)
+        if CONVERSION_LOCKS_ROOT_LOCAL is not None
+        else CONVERSION_LOCK_POLL_SECONDS
+    )
+    deadline = time.monotonic() + DUPLICATE_CONVERSION_WAIT_SECONDS
+    while True:
         if not _lock_exists(lock_path):
             result = _cached_conversion_result(
                 cache_hash,
@@ -2960,7 +2980,10 @@ def wait_for_conversion(
                 f"Conversion lock for {cache_hash} cleared but no cached artifact was found."
             )
             break
-        time.sleep(CONVERSION_LOCK_POLL_SECONDS)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(poll_interval, remaining))
     logger.info(
         f"Conversion for {cache_hash} is still in progress after "
         f"{DUPLICATE_CONVERSION_WAIT_SECONDS}s; returning processing response."
@@ -4702,7 +4725,7 @@ def response_looks_like_browser_verification(response):
 
 
 @contextmanager
-def open_safe_remote_stream(url, *, headers, timeout=30):
+def open_safe_remote_stream(url, *, headers, timeout=REMOTE_HTTP_TIMEOUT):
     """Open a streaming HTTP response while validating each redirect target."""
     import requests
 
@@ -4798,7 +4821,14 @@ def get_dual_file_module_filenames(filename):
     return filename, suffix, sample_filename, sample_suffix
 
 
-def download_module(url, cached_path, *, cache_label, external_label, wait_seconds=20):
+def download_module(
+    url,
+    cached_path,
+    *,
+    cache_label,
+    external_label,
+    wait_seconds=DOWNLOAD_LOCK_WAIT_SECONDS,
+):
     """Materialize a downloaded file and report cache-hit state.
 
     Returns `(cache_hit, error_response)`, where `cache_hit` is `True` only
@@ -4838,8 +4868,10 @@ def download_module(url, cached_path, *, cache_label, external_label, wait_secon
                 return False, error_response
     except FileExistsError:
         logger.info(f"Download for {sanitized_url(url)} is already in progress, waiting...")
-        for _ in range(wait_seconds):
-            time.sleep(1)
+        deadline = time.monotonic() + wait_seconds
+        poll_interval = min(CONVERSION_LOCK_POLL_SECONDS, LOCAL_LOCK_POLL_SECONDS)
+        while time.monotonic() < deadline:
+            time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
             if cached_path.exists():
                 logger.info(
                     f"Cache hit for {cache_label} completed by another thread: "
@@ -4847,6 +4879,11 @@ def download_module(url, cached_path, *, cache_label, external_label, wait_secon
                 )
                 touch_for_lru(cached_path)
                 return True, None
+            if not lock_path.exists():
+                break
+        if cached_path.exists():
+            touch_for_lru(cached_path)
+            return True, None
         logger.warning(f"Timeout waiting for download of {sanitized_url(url)}.")
         return False, processing_response("Download in progress.")
     finally:
@@ -5171,7 +5208,10 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
             "User-Agent": f"UADE-Web-Player/{GIT_COMMIT} (https://github.com/rib1/uade-docker)"
         }
 
-        with open_safe_remote_stream(url, headers=headers, timeout=30) as (response, final_url):
+        with open_safe_remote_stream(url, headers=headers, timeout=REMOTE_HTTP_TIMEOUT) as (
+            response,
+            final_url,
+        ):
             response.raise_for_status()
 
             # Check Content-Length header first to avoid unnecessary downloads
