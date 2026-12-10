@@ -222,7 +222,18 @@
         |
         <a href="https://gitlab.com/uade-music-player/uade" target="_blank">UADE Repository</a>
       </p>
-      <p id="version-info" class="version-info">Loading version...</p>
+      <p id="version-info" class="version-info">
+        {%- for part in version_parts -%}
+          {%- if not loop.first %} • {% endif -%}
+          {%- if part.type == "link" -%}
+            <a href="{{ part.href }}" target="_blank">{{ part.value }}</a>
+          {%- elif part.type == "time" -%}
+            <time datetime="{{ part.datetime }}" title="{{ part.datetime }}">{{ part.value }}</time>
+          {%- else -%}
+            {{ part.value }}
+          {%- endif -%}
+        {%- endfor -%}
+      </p>
     </footer>
   </div>
 

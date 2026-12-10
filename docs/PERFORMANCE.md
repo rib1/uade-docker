@@ -119,7 +119,7 @@ The runner writes benchmark summaries to `reports/benchmarks/`.
 
 ## Current Benchmark Suites
 
-- `test/bench/smoke.js`: lightweight HTTP benchmarks for `/health`, `/`, `/client-config.js`, and `/supported-extensions`
+- `test/bench/smoke.js`: lightweight HTTP benchmarks for `/health`, `/`, versioned `/static/style.css`, `/static/app.js`, and `/client-config.js` (verifying gzip on `/`, CSS, and app JS, and immutable cache headers on the three versioned assets), plus `/supported-extensions`
 - `test/bench/conversion.js`: upload and probe-to-convert benchmarks for `fixtures/modules/space_debris.mod`
 - `test/bench/cache.js`: repeated `/convert-url` cache-hit benchmarking through the local fixture HTTP server
 - `test/bench/streaming.js`: full-file and byte-range playback benchmarking after converting the TFMX fixture pair served by the local fixture HTTP server
