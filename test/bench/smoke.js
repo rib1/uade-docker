@@ -38,6 +38,40 @@ function extractVersionedAssetPath(html, prefix) {
   return match[1];
 }
 
+function expectedVersionFooterMarker(health) {
+  if (!health || typeof health !== "object") {
+    return "";
+  }
+  if (health.uade_version && health.uade_version !== "unknown") {
+    return `UADE ${health.uade_version}`;
+  }
+  if (health.mode === "development") {
+    return "dev mode";
+  }
+  if (health.version && health.version !== "unknown") {
+    return `Web ${String(health.version).slice(0, 7)}`;
+  }
+  if (health.image_build_time && health.image_build_time !== "unknown") {
+    return String(health.image_build_time);
+  }
+  return "";
+}
+
+function versionFooterMatches(html, expectedMarker) {
+  const match = html.match(/<p[^>]*id="version-info"[^>]*>([\s\S]*?)<\/p>/);
+  if (!match) {
+    return false;
+  }
+  const footerContent = match[1];
+  if (footerContent.includes("Loading version...")) {
+    return false;
+  }
+  if (expectedMarker && !footerContent.includes(expectedMarker)) {
+    return false;
+  }
+  return true;
+}
+
 export function setup() {
   const response = http.get(`${baseUrl}/`, {
     headers: { "Accept-Encoding": "gzip" },
@@ -48,10 +82,23 @@ export function setup() {
     fail(`index setup returned status ${response.status}`);
   }
 
+  const healthResponse = http.get(`${baseUrl}/health`, {
+    tags: { endpoint: "health-setup" },
+  });
+  let healthData = null;
+  if (healthResponse.status === 200) {
+    try {
+      healthData = healthResponse.json();
+    } catch {
+      healthData = null;
+    }
+  }
+
   return {
     stylePath: extractVersionedAssetPath(response.body, "/static/style.css"),
     appPath: extractVersionedAssetPath(response.body, "/static/app.js"),
     clientConfigPath: extractVersionedAssetPath(response.body, "/client-config.js"),
+    expectedFooterMarker: expectedVersionFooterMarker(healthData),
   };
 }
 
@@ -122,7 +169,7 @@ export default function (data) {
 
     if (requestDef.name === "index") {
       checks["index rendered version footer without loading placeholder"] = (res) =>
-        res.body.includes("id=\"version-info\"") && !res.body.includes("Loading version...");
+        versionFooterMatches(res.body, data.expectedFooterMarker);
     }
 
     if (requestDef.expectImmutable) {
