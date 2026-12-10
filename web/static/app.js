@@ -513,6 +513,10 @@ async function handleFileUpload(file) {
 // Same-hash followers should keep retrying long enough to outlast the worst
 // known heavy owner conversion on the current Cloud Run-shaped workload.
 const PROCESSING_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16000, 32000];
+// Download-in-progress retries use wider spacing paired with the 5s server download-lock
+// wait so up to five concurrent /probe-url or /convert-url requests from a shared IP stay
+// within the 10/minute quota across the full 20s remote read window.
+const DOWNLOAD_PROCESSING_RETRY_DELAYS_MS = [12000, 15000];
 
 async function parseJsonResponse(response, fallbackMessage) {
   const contentType = response.headers.get("content-type") || "";
@@ -570,26 +574,46 @@ async function fetchConversionResponseWithRetry(
   {
     nonJsonMessage = "Conversion returned a non-JSON response",
     processingStatusMessage = "Still converting, retrying...",
+    showProcessingStatus = true,
+    retryDelaysMs = PROCESSING_RETRY_DELAYS_MS,
+    downloadRetryDelaysMs = DOWNLOAD_PROCESSING_RETRY_DELAYS_MS,
   } = {},
 ) {
   let response;
   let data;
-  for (let attempt = 0; ; attempt += 1) {
+  let conversionAttempt = 0;
+  let downloadAttempt = 0;
+  for (;;) {
     response = await fetch(endpoint, options);
     data = await parseJsonResponse(response, nonJsonMessage);
 
-    if (
-      response.status !== 409 ||
-      data?.status !== "processing" ||
-      !data?.retryable ||
-      attempt >= PROCESSING_RETRY_DELAYS_MS.length
-    ) {
+    if (response.status !== 409 || data?.status !== "processing" || !data?.retryable) {
       return { response, data };
     }
 
-    showStatus(processingStatusMessage, "info");
+    const isDownloadWait = String(data?.error || "")
+      .toLowerCase()
+      .includes("download");
+    const activeDelays = isDownloadWait ? downloadRetryDelaysMs : retryDelaysMs;
+    const activeAttempt = isDownloadWait ? downloadAttempt : conversionAttempt;
+    if (activeAttempt >= activeDelays.length) {
+      return { response, data };
+    }
+
+    if (isDownloadWait) {
+      downloadAttempt += 1;
+    } else {
+      conversionAttempt += 1;
+    }
+
+    if (showProcessingStatus) {
+      showStatus(
+        isDownloadWait ? "Still downloading, retrying..." : processingStatusMessage,
+        "info",
+      );
+    }
     await new Promise((resolve) => {
-      window.setTimeout(resolve, PROCESSING_RETRY_DELAYS_MS[attempt]);
+      window.setTimeout(resolve, activeDelays[activeAttempt]);
     });
   }
 }
@@ -664,15 +688,12 @@ async function performProbeRequest(
   }
 
   try {
-    const response = await fetch(endpoint, requestOptions);
-    const contentType = response.headers.get("content-type") || "";
-    const isJsonResponse = contentType.includes("application/json");
-
-    if (!isJsonResponse) {
-      throw new Error("Probe returned a non-JSON response");
-    }
-
-    const data = await response.json();
+    const { response, data } = await fetchConversionResponseWithRetry(endpoint, requestOptions, {
+      nonJsonMessage: "Probe returned a non-JSON response",
+      processingStatusMessage: "Still downloading, retrying...",
+      showProcessingStatus: showErrorStatus,
+      retryDelaysMs: DOWNLOAD_PROCESSING_RETRY_DELAYS_MS,
+    });
 
     if (!response.ok) {
       if (showErrorStatus) {
