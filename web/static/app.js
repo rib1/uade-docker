@@ -39,6 +39,14 @@ const trackFormat = document.getElementById("track-format");
 const downloadBtn = document.getElementById("download-btn");
 const shareBtn = document.getElementById("share-btn");
 const addCurrentToPlaylistBtn = document.getElementById("add-current-to-playlist-btn");
+const castBtn = document.getElementById("cast-btn");
+const castPlayerControls = document.getElementById("cast-player-controls");
+const castDeviceLabel = document.getElementById("cast-device-label");
+const castTimeDisplay = document.getElementById("cast-time-display");
+const castPlayPauseBtn = document.getElementById("cast-play-pause-btn");
+const castSeekSlider = document.getElementById("cast-seek-slider");
+const castMuteBtn = document.getElementById("cast-mute-btn");
+const castVolumeSlider = document.getElementById("cast-volume-slider");
 const examplesGrid = document.getElementById("examples-grid");
 const statusContainer = document.getElementById("status-container");
 const playlistLauncher = document.getElementById("playlist-launcher");
@@ -163,6 +171,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setupPlaylistControls();
   setupShareButton();
   setupDownloadButton();
+  setupCastButton();
   setupExampleButtons();
   formatVersionBuildTime();
   initializeFileInputAccept();
@@ -297,6 +306,7 @@ function syncUiLockState(uiLocked) {
     [downloadBtn, Boolean(currentDownloadUrl)],
     [shareBtn, Boolean(currentShareableUrl)],
     [addCurrentToPlaylistBtn, Boolean(currentShareableUrl || currentLocalTrackData)],
+    [castBtn, Boolean(currentPlayUrl || isCastConnected)],
   ];
 
   lockableElements.forEach((el) => {
@@ -318,9 +328,13 @@ function syncUiLockState(uiLocked) {
 
   // Primary action buttons always depend on content availability AND the global lock.
   primaryActionButtons.forEach(([button, isAvailable]) => {
+    if (!button) {
+      return;
+    }
     button.disabled = uiLocked || !isAvailable;
     button.setAttribute("aria-busy", ariaBusy);
   });
+  syncSubsongButtonsDisabledState();
 
   if (uploadLabel) {
     uploadLabel.classList.toggle("disabled", uiLocked);
@@ -2153,6 +2167,387 @@ function handlePlaylistEnded() {
   playNextPlaylistTrack();
 }
 
+// Chromecast (Google Cast Web Sender SDK) state
+const CAST_SENDER_SDK_URL =
+  "https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1";
+let castContext = null;
+let castRemotePlayer = null;
+let castRemotePlayerController = null;
+let isCastAvailable = false;
+let isCastConnected = false;
+let isCastPlaybackActive = false;
+let activeCastMediaUrl = null;
+let castStateValue = "NO_DEVICES_AVAILABLE";
+let currentPlayUrl = null;
+let currentAudioFormat = "wav";
+let currentCastTrackTitle = "Amiga Module";
+let currentTrackArtist = "Amiga Module";
+let castMediaEndedHandled = false;
+let isCastSeeking = false;
+let castSdkLoadStarted = false;
+let castSessionGeneration = 0;
+let castLoadGeneration = 0;
+
+function getActivePlaybackTime() {
+  if (isCastConnected && isCastPlaybackActive && castRemotePlayer) {
+    return castRemotePlayer.currentTime || 0;
+  }
+  return audioPlayer ? audioPlayer.currentTime || 0 : 0;
+}
+
+function syncSubsongButtonsDisabledState() {
+  const disableForCast =
+    isCastConnected &&
+    isCastPlaybackActive &&
+    (!castRemotePlayer || !castRemotePlayer.canSeek);
+  document.querySelectorAll(".btn-subsong").forEach((btn) => {
+    btn.disabled = isUiLocked || disableForCast;
+  });
+}
+
+function syncCastPlayerControlsUi() {
+  const showCastControls = isCastConnected && isCastPlaybackActive;
+  if (audioPlayer) {
+    audioPlayer.hidden = showCastControls;
+  }
+  syncSubsongButtonsDisabledState();
+  if (!castPlayerControls) {
+    return;
+  }
+  castPlayerControls.hidden = !showCastControls;
+  if (!showCastControls) {
+    return;
+  }
+
+  const session = castContext ? castContext.getCurrentSession() : null;
+  const device = session && typeof session.getCastDevice === "function"
+    ? session.getCastDevice()
+    : null;
+  if (castDeviceLabel) {
+    castDeviceLabel.textContent =
+      device && device.friendlyName ? `Casting to ${device.friendlyName}` : "Casting audio";
+  }
+
+  const currentSec = castRemotePlayer ? Math.floor(castRemotePlayer.currentTime || 0) : 0;
+  const durationSec = castRemotePlayer ? Math.floor(castRemotePlayer.duration || 0) : 0;
+  if (castTimeDisplay) {
+    castTimeDisplay.textContent = `${formatTime(currentSec)} / ${formatTime(durationSec)}`;
+  }
+
+  if (castSeekSlider && !isCastSeeking) {
+    castSeekSlider.max = durationSec > 0 ? String(durationSec) : "100";
+    castSeekSlider.value = durationSec > 0 ? String(Math.min(currentSec, durationSec)) : "0";
+    castSeekSlider.disabled = !castRemotePlayer || !castRemotePlayer.canSeek || durationSec <= 0;
+  }
+
+  if (castPlayPauseBtn) {
+    const isPaused = Boolean(castRemotePlayer && castRemotePlayer.isPaused);
+    castPlayPauseBtn.textContent = isPaused ? "▶ Play" : "⏸ Pause";
+    castPlayPauseBtn.disabled = !castRemotePlayer || !castRemotePlayer.canPause;
+  }
+
+  if (castMuteBtn) {
+    const isMuted = Boolean(castRemotePlayer && castRemotePlayer.isMuted);
+    castMuteBtn.textContent = isMuted ? "🔇" : "🔊";
+    castMuteBtn.setAttribute("aria-pressed", isMuted ? "true" : "false");
+    castMuteBtn.disabled = !castRemotePlayer || !castRemotePlayer.canControlVolume;
+  }
+
+  if (castVolumeSlider && castRemotePlayer) {
+    const volumePct = Math.round((castRemotePlayer.volumeLevel || 0) * 100);
+    castVolumeSlider.value = String(volumePct);
+    castVolumeSlider.disabled = !castRemotePlayer.canControlVolume;
+  }
+}
+
+function updateCastButtonUi() {
+  if (!castBtn) {
+    return;
+  }
+  castBtn.hidden = !isCastAvailable && !isCastConnected;
+  castBtn.setAttribute("aria-pressed", isCastConnected ? "true" : "false");
+  castBtn.classList.toggle("btn-cast-active", isCastConnected);
+  if (isCastConnected) {
+    castBtn.textContent = "📺 Casting";
+  } else if (castStateValue === "CONNECTING") {
+    castBtn.textContent = "📺 Connecting…";
+  } else {
+    castBtn.textContent = "📺 Cast";
+  }
+  castBtn.disabled = isUiLocked || (!currentPlayUrl && !isCastConnected);
+  syncCastPlayerControlsUi();
+}
+
+function getAbsoluteAssetUrl(relativeOrAbsoluteUrl) {
+  return new window.URL(relativeOrAbsoluteUrl, window.location.origin).href;
+}
+
+async function loadCurrentTrackOnCast(startTime = 0) {
+  if (!isCastConnected || !castContext || !currentPlayUrl) {
+    return false;
+  }
+  const session = castContext.getCurrentSession();
+  if (!session || !window.chrome || !window.chrome.cast || !window.chrome.cast.media) {
+    return false;
+  }
+  const mediaNamespace = window.chrome.cast.media;
+  const mediaUrl = getAbsoluteAssetUrl(currentPlayUrl);
+  const mimeType = currentAudioFormat === "flac" ? "audio/flac" : "audio/wav";
+  const mediaInfo = new mediaNamespace.MediaInfo(mediaUrl, mimeType);
+  mediaInfo.streamType = mediaNamespace.StreamType.BUFFERED;
+
+  const metadata = new mediaNamespace.MusicTrackMediaMetadata();
+  metadata.title = currentCastTrackTitle || "Amiga Module";
+  metadata.artist = currentTrackArtist || "Amiga Module";
+  metadata.albumName = "UADE Web Player";
+  metadata.images = [
+    new window.chrome.cast.Image(getAbsoluteAssetUrl("/static/protracker_square.png")),
+  ];
+  mediaInfo.metadata = metadata;
+
+  const loadRequest = new mediaNamespace.LoadRequest(mediaInfo);
+  loadRequest.autoplay = true;
+  if (startTime > 0) {
+    loadRequest.currentTime = startTime;
+  }
+  castMediaEndedHandled = false;
+  const expectedLoadGen = ++castLoadGeneration;
+
+  try {
+    await session.loadMedia(loadRequest);
+    return castLoadGeneration === expectedLoadGen;
+  } catch (err) {
+    console.error("Cast loadMedia error:", err);
+    return false;
+  }
+}
+
+function handleCastApiAvailable(available) {
+  if (
+    !available ||
+    !window.cast ||
+    !window.cast.framework ||
+    !window.chrome ||
+    !window.chrome.cast ||
+    !window.chrome.cast.media
+  ) {
+    return;
+  }
+
+  const framework = window.cast.framework;
+  castContext = framework.CastContext.getInstance();
+  castContext.setOptions({
+    receiverApplicationId: window.chrome.cast.media.DEFAULT_MEDIA_RECEIVER_APP_ID,
+    autoJoinPolicy: window.chrome.cast.AutoJoinPolicy.ORIGIN_SCOPED,
+  });
+
+  castRemotePlayer = new framework.RemotePlayer();
+  castRemotePlayerController = new framework.RemotePlayerController(castRemotePlayer);
+
+  const syncCastState = (state) => {
+    castStateValue = state;
+    isCastAvailable = state !== framework.CastState.NO_DEVICES_AVAILABLE;
+    isCastConnected = state === framework.CastState.CONNECTED;
+    updateCastButtonUi();
+  };
+
+  syncCastState(castContext.getCastState());
+  castContext.addEventListener(framework.CastContextEventType.CAST_STATE_CHANGED, (event) => {
+    syncCastState(event.castState);
+  });
+
+  castContext.addEventListener(framework.CastContextEventType.SESSION_STATE_CHANGED, (event) => {
+    if (
+      event.sessionState === framework.SessionState.SESSION_STARTED ||
+      event.sessionState === framework.SessionState.SESSION_RESUMED
+    ) {
+      castSessionGeneration += 1;
+      const sessionGen = castSessionGeneration;
+      const expectedSession = castContext.getCurrentSession();
+      isCastConnected = true;
+      if (currentPlayUrl) {
+        const loadId = playbackLoadId;
+        const resumeAt = audioPlayer.currentTime || 0;
+        // Preserve local playback until the receiver accepts the track.
+        loadCurrentTrackOnCast(resumeAt).then((loaded) => {
+          const stillSameSession =
+            isCastConnected &&
+            castSessionGeneration === sessionGen &&
+            castContext.getCurrentSession() === expectedSession &&
+            playbackLoadId === loadId;
+          if (!stillSameSession) {
+            return;
+          }
+          isCastPlaybackActive = loaded;
+          activeCastMediaUrl = loaded ? getAbsoluteAssetUrl(currentPlayUrl) : null;
+          updateCastButtonUi();
+          if (loaded) {
+            audioPlayer.pause();
+            showStatus("Connected to Cast device.", "info");
+          } else {
+            showStatus(
+              "Could not start playback on the Cast device. Continuing local playback.",
+              "error",
+            );
+          }
+        });
+      } else {
+        isCastPlaybackActive = false;
+        activeCastMediaUrl = null;
+        updateCastButtonUi();
+        showStatus("Connected to Cast device.", "info");
+      }
+    } else if (event.sessionState === framework.SessionState.SESSION_ENDED) {
+      castSessionGeneration += 1;
+      castLoadGeneration += 1;
+      const resumeAt = castRemotePlayer ? castRemotePlayer.currentTime || 0 : 0;
+      const wasSameTrack =
+        isCastPlaybackActive &&
+        Boolean(currentPlayUrl) &&
+        activeCastMediaUrl === getAbsoluteAssetUrl(currentPlayUrl);
+      isCastConnected = false;
+      isCastPlaybackActive = false;
+      activeCastMediaUrl = null;
+      updateCastButtonUi();
+      showStatus("Disconnected from Cast device.", "info");
+      if (wasSameTrack && resumeAt > 0 && audioPlayer.readyState >= 1) {
+        audioPlayer.currentTime = resumeAt;
+      }
+    }
+  });
+
+  castRemotePlayerController.addEventListener(
+    framework.RemotePlayerEventType.CURRENT_TIME_CHANGED,
+    () => {
+      if (isCastConnected && castRemotePlayer) {
+        updateCurrentSubsongIndex(castRemotePlayer.currentTime || 0);
+        syncCastPlayerControlsUi();
+      }
+    },
+  );
+
+  [
+    framework.RemotePlayerEventType.DURATION_CHANGED,
+    framework.RemotePlayerEventType.IS_PAUSED_CHANGED,
+    framework.RemotePlayerEventType.IS_MUTED_CHANGED,
+    framework.RemotePlayerEventType.VOLUME_LEVEL_CHANGED,
+  ].forEach((eventType) => {
+    castRemotePlayerController.addEventListener(eventType, () => {
+      if (isCastConnected) {
+        syncCastPlayerControlsUi();
+      }
+    });
+  });
+
+  castRemotePlayerController.addEventListener(
+    framework.RemotePlayerEventType.PLAYER_STATE_CHANGED,
+    () => {
+      if (!isCastConnected || !castContext) {
+        return;
+      }
+      syncCastPlayerControlsUi();
+      const session = castContext.getCurrentSession();
+      const mediaSession = session ? session.getMediaSession() : null;
+      const idleReason = mediaSession ? mediaSession.idleReason : null;
+      if (castRemotePlayer && castRemotePlayer.playerState === "PLAYING") {
+        castMediaEndedHandled = false;
+      } else if (
+        castRemotePlayer &&
+        castRemotePlayer.playerState === "IDLE" &&
+        idleReason === "FINISHED" &&
+        !castMediaEndedHandled
+      ) {
+        castMediaEndedHandled = true;
+        handlePlaylistEnded();
+      }
+    },
+  );
+}
+
+window.__onGCastApiAvailable = handleCastApiAvailable;
+
+function loadCastSenderSdkAsync() {
+  if (castSdkLoadStarted) {
+    return;
+  }
+  castSdkLoadStarted = true;
+  const script = document.createElement("script");
+  script.src = CAST_SENDER_SDK_URL;
+  script.async = true;
+  script.onerror = () => {
+    console.warn("Google Cast Web Sender SDK failed to load.");
+  };
+  document.head.appendChild(script);
+}
+
+function setupCastButton() {
+  if (!castBtn) {
+    return;
+  }
+  updateCastButtonUi();
+  loadCastSenderSdkAsync();
+  castBtn.addEventListener("click", async () => {
+    if (!castContext) {
+      return;
+    }
+    try {
+      await castContext.requestSession();
+    } catch (err) {
+      if (err !== "cancel" && (!err || err.code !== "cancel")) {
+        console.error("Cast session request failed:", err);
+        showStatus("Could not connect to a Cast device.", "error");
+      }
+    }
+  });
+
+  if (castPlayPauseBtn) {
+    castPlayPauseBtn.addEventListener("click", () => {
+      if (isCastConnected && castRemotePlayerController) {
+        castRemotePlayerController.playOrPause();
+      }
+    });
+  }
+
+  if (castSeekSlider) {
+    castSeekSlider.addEventListener("pointerdown", () => {
+      isCastSeeking = true;
+    });
+    castSeekSlider.addEventListener("input", () => {
+      if (castTimeDisplay && castRemotePlayer) {
+        const targetSec = Number(castSeekSlider.value) || 0;
+        const durationSec = Math.floor(castRemotePlayer.duration || 0);
+        castTimeDisplay.textContent = `${formatTime(targetSec)} / ${formatTime(durationSec)}`;
+      }
+    });
+    castSeekSlider.addEventListener("change", () => {
+      isCastSeeking = false;
+      if (isCastConnected && castRemotePlayer && castRemotePlayerController) {
+        const targetSec = Number(castSeekSlider.value) || 0;
+        castRemotePlayer.currentTime = targetSec;
+        castRemotePlayerController.seek();
+        updateCurrentSubsongIndex(targetSec);
+      }
+    });
+  }
+
+  if (castMuteBtn) {
+    castMuteBtn.addEventListener("click", () => {
+      if (isCastConnected && castRemotePlayerController) {
+        castRemotePlayerController.muteOrUnmute();
+      }
+    });
+  }
+
+  if (castVolumeSlider) {
+    castVolumeSlider.addEventListener("input", () => {
+      if (isCastConnected && castRemotePlayer && castRemotePlayerController) {
+        castRemotePlayer.volumeLevel = Number(castVolumeSlider.value) / 100;
+        castRemotePlayerController.setVolumeLevel();
+      }
+    });
+  }
+}
+
 // Play File
 function playFile(
   fileId,
@@ -2168,8 +2563,12 @@ function playFile(
 ) {
   playbackLoadId += 1;
   currentDownloadUrl = downloadUrl;
+  currentPlayUrl = playUrl;
+  currentAudioFormat = audioFormat || "wav";
   currentPlayableTrackName = moduleName || "Module";
+  currentCastTrackTitle = moduleName || "Amiga Module";
   currentPlayableTrackFormat = moduleFormat || playerFormat || "Module";
+  currentTrackArtist = moduleFormat || playerFormat || "Amiga Module";
   currentSubsongs = parseInt(subsongs) || 1;
   currentSubsongDurations = subsongDurations || [];
 
@@ -2241,44 +2640,79 @@ function playFile(
     showStatus("Audio cannot be played. You may have hit the rate limit or the file is invalid.", "error");
   };
 
-  audioPlayer.play().then(() => {
-    // On successful autoplay, set focus to audio player for keyboard control
-    audioPlayer.focus();
-  }).catch((err) => {
-    // Gracefully handle autoplay rejection on mobile
-    if (err.name === "NotAllowedError") {
-      showStatus("Autoplay blocked. Tap the play icon to start.", "info");
-      syncUiLockState(false);
-      if (autoplayOverlay) {
-        autoplayOverlay.style.display = "flex";
-        autoplayOverlay.style.pointerEvents = "auto";
+  const startLocalPlayback = () => {
+    audioPlayer.play().then(() => {
+      // On successful autoplay, set focus to audio player for keyboard control
+      audioPlayer.focus();
+    }).catch((err) => {
+      // Gracefully handle autoplay rejection on mobile
+      if (err.name === "NotAllowedError") {
+        showStatus("Autoplay blocked. Tap the play icon to start.", "info");
+        syncUiLockState(false);
+        if (autoplayOverlay) {
+          autoplayOverlay.style.display = "flex";
+          autoplayOverlay.style.pointerEvents = "auto";
+        }
+        console.warn("Autoplay was prevented by browser policy.");
+      } else {
+        console.error("Playback error:", err);
+        showStatus("An error occurred during playback. Check console for details.", "error");
+        syncUiLockState(false);
       }
-      console.warn("Autoplay was prevented by browser policy.");
-    } else {
-      console.error("Playback error:", err);
-      showStatus("An error occurred during playback. Check console for details.", "error");
-      syncUiLockState(false);
-    }
-  });
+    });
+  };
+
+  if (isCastConnected && castContext && castContext.getCurrentSession()) {
+    const loadId = playbackLoadId;
+    const sessionGen = castSessionGeneration;
+    const expectedSession = castContext.getCurrentSession();
+    loadCurrentTrackOnCast(0).then((loaded) => {
+      if (playbackLoadId !== loadId) {
+        return;
+      }
+      const stillSameSession =
+        isCastConnected &&
+        castSessionGeneration === sessionGen &&
+        castContext.getCurrentSession() === expectedSession;
+      if (!stillSameSession) {
+        return;
+      }
+      isCastPlaybackActive = loaded;
+      activeCastMediaUrl = loaded ? getAbsoluteAssetUrl(currentPlayUrl) : null;
+      updateCastButtonUi();
+      if (loaded) {
+        audioPlayer.pause();
+      } else {
+        showStatus("Could not load track on Cast device. Playing locally instead.", "error");
+        startLocalPlayback();
+      }
+    });
+  } else {
+    isCastPlaybackActive = false;
+    activeCastMediaUrl = null;
+    updateCastButtonUi();
+    startLocalPlayback();
+  }
 
   // Update media session for lock screen
-  updateMediaSession(trackDisplay, moduleFormat || playerFormat || "Amiga Module", "UADE Web Player");
+  updateMediaSession(trackDisplay, currentTrackArtist, "UADE Web Player");
 }
 
 // Update Media Session
 function updateMediaSession(title, artist, album) {
   if ("mediaSession" in navigator) {
+    const artworkUrl = getAbsoluteAssetUrl("/static/protracker_square.png");
     navigator.mediaSession.metadata = new MediaMetadata({
       title: title,
       artist: artist,
       album: album,
       artwork: [
-        { src: "/static/protracker_square.png", sizes: "96x96", type: "image/png" },
-        { src: "/static/protracker_square.png", sizes: "128x128", type: "image/png" },
-        { src: "/static/protracker_square.png", sizes: "192x192", type: "image/png" },
-        { src: "/static/protracker_square.png", sizes: "256x256", type: "image/png" },
-        { src: "/static/protracker_square.png", sizes: "384x384", type: "image/png" },
-        { src: "/static/protracker_square.png", sizes: "512x512", type: "image/png" },
+        { src: artworkUrl, sizes: "96x96", type: "image/png" },
+        { src: artworkUrl, sizes: "128x128", type: "image/png" },
+        { src: artworkUrl, sizes: "192x192", type: "image/png" },
+        { src: artworkUrl, sizes: "256x256", type: "image/png" },
+        { src: artworkUrl, sizes: "384x384", type: "image/png" },
+        { src: artworkUrl, sizes: "512x512", type: "image/png" },
       ],
     });
     updateMediaSessionNavigationHandlers();
@@ -2349,17 +2783,32 @@ function updateMediaSessionNavigationHandlers() {
     (hasSubtunes && currentSubsongIndex < currentSubsongDurations.length - 1));
 
   navigator.mediaSession.setActionHandler("play", () => {
+    if (isCastConnected && isCastPlaybackActive && castRemotePlayer && castRemotePlayerController) {
+      if (castRemotePlayer.isPaused) {
+        castRemotePlayerController.playOrPause();
+      }
+      return;
+    }
     audioPlayer.play().catch(err => console.error("Playback error:", err));
   });
-  navigator.mediaSession.setActionHandler("pause", () => audioPlayer.pause());
+  navigator.mediaSession.setActionHandler("pause", () => {
+    if (isCastConnected && isCastPlaybackActive && castRemotePlayer && castRemotePlayerController) {
+      if (!castRemotePlayer.isPaused) {
+        castRemotePlayerController.playOrPause();
+      }
+      return;
+    }
+    audioPlayer.pause();
+  });
   navigator.mediaSession.setActionHandler("previoustrack", canPrevious ? () => {
     if (isUiLocked) {
       return;
     }
-    updateCurrentSubsongIndex();
+    const activeTime = getActivePlaybackTime();
+    updateCurrentSubsongIndex(activeTime);
     const start = currentSubsongDurations.slice(0, currentSubsongIndex)
       .reduce((sum, duration) => sum + duration, 0);
-    if (audioPlayer.currentTime - start > 3 ||
+    if (activeTime - start > 3 ||
         (currentSubsongIndex === 0 && !canPlayPreviousPlaylistTrack())) {
       jumpToSubsong(start);
     } else if (currentSubsongIndex > 0) {
@@ -2437,9 +2886,18 @@ function updateSubsongNavigation() {
 
   container.appendChild(label);
   container.appendChild(buttonsContainer);
+  syncSubsongButtonsDisabledState();
 }
 
 function jumpToSubsong(startTime) {
+  if (isCastConnected && isCastPlaybackActive) {
+    if (castRemotePlayer && castRemotePlayerController && castRemotePlayer.canSeek) {
+      castRemotePlayer.currentTime = startTime;
+      castRemotePlayerController.seek();
+      updateCurrentSubsongIndex(startTime);
+    }
+    return;
+  }
   if (audioPlayer) {
     audioPlayer.currentTime = startTime;
     updateCurrentSubsongIndex();
@@ -2460,12 +2918,12 @@ function formatTime(seconds) {
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
 
-function updateCurrentSubsongIndex() {
+function updateCurrentSubsongIndex(overrideTime = null) {
   if (!audioPlayer || currentSubsongDurations.length === 0) {
     return;
   }
 
-  const currentTime = audioPlayer.currentTime;
+  const currentTime = typeof overrideTime === "number" ? overrideTime : getActivePlaybackTime();
   let cumulativeTime = 0;
   let subsongIndex = currentSubsongDurations.length - 1;
 
