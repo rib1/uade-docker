@@ -96,6 +96,7 @@ GIT_BIN: Final = "/usr/bin/git"
 UADE123_BIN: Final = "/usr/local/bin/uade123"
 FLAC_BIN: Final = "/usr/bin/flac"
 LHA_BIN: Final = "/usr/bin/lha"
+AUDIO_STREAM_CHUNK_SIZE: Final = 64 * 1024
 
 # ---------- Regex for validating MD5 hex hashes ----------
 _MD5_HEX_RE = re.compile(r"^[a-f0-9]{32}$")
@@ -1428,11 +1429,9 @@ def _cleanup_cache_files_impl():
 def get_file_hash(file_path):
     """Calculate MD5 hash of a file for caching"""
     file_path = _validated_managed_path(file_path, MODULES_DIR, CONVERTED_DIR)
-    md5 = hashlib.md5(usedforsecurity=False)  # Only used for caching, not security
     with file_path.open("rb") as f:
-        for chunk in iter(lambda: f.read(4096), b""):
-            md5.update(chunk)
-    return md5.hexdigest()
+        # Only used for caching, not security
+        return hashlib.file_digest(f, lambda: hashlib.md5(usedforsecurity=False)).hexdigest()
 
 
 def touch_for_lru(file_path):
@@ -5007,7 +5006,7 @@ def serve_audio_file(file_id, *, as_attachment=False, custom_filename=None):
     return response
 
 
-def stream_full_file(file_path, chunk_size=8192):
+def stream_full_file(file_path, chunk_size=AUDIO_STREAM_CHUNK_SIZE):
     """Yield the entire file in chunks (used for small file streaming)"""
     with Path(file_path).open("rb") as f:
         while True:
@@ -5017,7 +5016,7 @@ def stream_full_file(file_path, chunk_size=8192):
             yield chunk
 
 
-def stream_file_range(file_path, start, length, chunk_size=8192):
+def stream_file_range(file_path, start, length, chunk_size=AUDIO_STREAM_CHUNK_SIZE):
     """Yield a byte range from a file (used for range requests)"""
     with Path(file_path).open("rb") as f:
         f.seek(start)
