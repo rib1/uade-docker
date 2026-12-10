@@ -2302,10 +2302,17 @@ test_health_endpoint() {
 test_security_headers_and_health_disclosure() {
     echo "--- Testing Security Headers And Health Disclosure ---"
 
+    INDEX_CSP="Content-Security-Policy: default-src 'self'; script-src 'self' https://www.gstatic.com; frame-src 'self' https://www.gstatic.com; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+    STRICT_CSP="Content-Security-Policy: default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+
     for path in "/" "/health" "/static/style.css"; do
         HEADERS=$(curl -sS -D - -o /dev/null "$BASE_URL$path")
+        EXPECTED_CSP="$STRICT_CSP"
+        if [ "$path" = "/" ]; then
+            EXPECTED_CSP="$INDEX_CSP"
+        fi
         for header in \
-            "Content-Security-Policy: default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" \
+            "$EXPECTED_CSP" \
             "X-Content-Type-Options: nosniff" \
             "X-Frame-Options: SAMEORIGIN"; do
             if ! printf '%s\n' "$HEADERS" | grep -Fqi "$header"; then

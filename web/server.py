@@ -832,10 +832,18 @@ def add_security_headers(response):
     """Add security headers to all responses."""
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "SAMEORIGIN"
-    # A more complete CSP.
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
-    )
+    # A more complete CSP. Only the HTML document route loads Google's Cast Web Sender SDK.
+    if request.endpoint == "index":
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self' https://www.gstatic.com; "
+            "frame-src 'self' https://www.gstatic.com; "
+            "base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+        )
+    else:
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+        )
     if request.endpoint == "play_file":
         # Deliberate public-media CORS policy for unauthenticated, content-addressed
         # playback streams (e.g., remote media receivers).

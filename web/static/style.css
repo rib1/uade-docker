@@ -421,6 +421,10 @@ audio {
   display: block;
 }
 
+audio[hidden] {
+  display: none;
+}
+
 audio:focus {
   outline: none;
   box-shadow: 0 0 0 3px rgba(74, 158, 255, 0.4);
@@ -455,6 +459,62 @@ audio::-webkit-media-controls-enclosure {
   justify-content: center;
   line-height: 1.2;
   min-height: 44px;
+}
+
+.player-controls .btn[hidden] {
+  display: none;
+}
+
+.btn-cast-active {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.cast-player-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 2px;
+}
+
+.cast-player-controls[hidden] {
+  display: none;
+}
+
+.cast-player-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.cast-device-label {
+  font-weight: 600;
+  color: var(--primary);
+}
+
+.cast-time-display {
+  font-variant-numeric: tabular-nums;
+}
+
+.cast-player-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cast-seek-slider {
+  flex: 1 1 160px;
+  min-width: 120px;
+  accent-color: var(--primary);
+}
+
+.cast-volume-slider {
+  width: 84px;
+  accent-color: var(--primary);
 }
 
 .btn-small {

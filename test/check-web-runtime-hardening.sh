@@ -853,10 +853,18 @@ with tempfile.TemporaryDirectory() as tmpdir:
             assert dl_large.headers.get("Content-Range") == f"bytes 0-0/{len(payload)}"
             assert "Access-Control-Allow-Origin" not in dl_large.headers
 
-        # Non-/play endpoints must not carry wildcard CORS.
+        # Non-/play endpoints must not carry wildcard CORS, and Cast CSP stays scoped to index.
         health_resp = client.get("/health")
         assert health_resp.status_code == 200
         assert "Access-Control-Allow-Origin" not in health_resp.headers
+        assert (
+            health_resp.headers.get("Content-Security-Policy")
+            == "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+        )
+        index_resp = client.get("/")
+        assert index_resp.status_code == 200
+        assert "https://www.gstatic.com" in index_resp.headers.get("Content-Security-Policy", "")
+        assert "Access-Control-Allow-Origin" not in index_resp.headers
 
         # Limiter 429 on /play must still carry scoped CORS, and OPTIONS must not consume quota.
         with patch.object(server.limiter, "enabled", True):
