@@ -216,8 +216,20 @@ with patch.object(server.time, "monotonic", side_effect=lambda: clock[0]):
         assert len(multi_limiter._buckets) <= 2
         assert len(multi_limiter._expiry_heap) == len(multi_limiter._buckets)
 
-# Verify 3 duplicate /probe-url followers + 1 owner from a shared IP stay within the
-# 10/minute quota across a 16s download using PROBE_PROCESSING_RETRY_DELAYS_MS ([5, 10, 15]s).
+# Verify 5 concurrent /probe-url requests from a shared IP stay within the 10/minute quota
+# across a 16s download using the actual PROBE_PROCESSING_RETRY_DELAYS_MS from app.js.
+import re
+from pathlib import Path
+
+app_js_text = Path("/app/static/app.js").read_text(encoding="utf-8")
+retry_match = re.search(
+    r"const\s+PROBE_PROCESSING_RETRY_DELAYS_MS\s*=\s*\[([^\]]+)\]",
+    app_js_text,
+)
+assert retry_match is not None, "PROBE_PROCESSING_RETRY_DELAYS_MS not found in app.js"
+probe_retry_delays_s = [int(tok.strip()) / 1000.0 for tok in retry_match.group(1).split(",") if tok.strip()]
+assert probe_retry_delays_s, "PROBE_PROCESSING_RETRY_DELAYS_MS must not be empty"
+
 probe_quota_app = Flask(__name__)
 probe_quota_limiter = server.InMemoryRateLimiter(
     server.rate_limit_client_ip,
@@ -231,7 +243,7 @@ probe_clock = [0.0]
 @probe_quota_app.route("/probe-url", methods=["POST"])
 @probe_quota_limiter.limit(f"{server.CONVERSION_RATE_LIMIT_PER_MINUTE} per minute")
 def simulated_probe_url():
-    if probe_clock[0] + server.DUPLICATE_CONVERSION_WAIT_SECONDS < download_complete_at:
+    if probe_clock[0] + server.DOWNLOAD_LOCK_WAIT_SECONDS < download_complete_at:
         return server.processing_response("Download in progress.")
     return server.json_response({"ok": True, "playable": True, "module_name": "fixture"}, 200)
 
@@ -239,17 +251,30 @@ def simulated_probe_url():
 with patch.object(server.time, "monotonic", side_effect=lambda: probe_clock[0]):
     with probe_quota_app.test_client() as client:
         shared_ip = {"X-Forwarded-For": "203.0.113.77"}
-        # Owner request starts the 16s download at t=0.
+        # Simulate 5 probes (1 owner + 4 followers) sharing one IP following the real browser retry loop.
+        # Attempt 0: all 5 arrive at t=0; owner holds the download until t=16s, 4 followers get 409 at t=wait.
+        probe_clock[0] = 0.0
         assert client.post("/probe-url", headers=shared_ip).status_code == 409
-        # Three duplicate probes follow the frontend retry schedule [5s, 10s, 15s] after 2s waits.
-        retry_delays_s = (5.0, 10.0, 15.0)
-        for follower_time in (0.0, 7.0, 19.0):
-            probe_clock[0] = follower_time
-            expected = 409 if follower_time + server.DUPLICATE_CONVERSION_WAIT_SECONDS < download_complete_at else 200
-            for _ in range(3):
+        pending_followers = 4
+        for _ in range(pending_followers):
+            assert client.post("/probe-url", headers=shared_ip).status_code == 409
+
+        # Each retry occurs after the server wait plus the actual browser backoff delay.
+        current_time = float(server.DOWNLOAD_LOCK_WAIT_SECONDS)
+        for delay_s in probe_retry_delays_s:
+            current_time += delay_s
+            probe_clock[0] = current_time
+            next_pending = 0
+            for _ in range(pending_followers):
                 resp = client.post("/probe-url", headers=shared_ip)
-                assert resp.status_code == expected, (follower_time, resp.status_code)
-        assert retry_delays_s == (5.0, 10.0, 15.0)
+                assert resp.status_code in (200, 409), (current_time, resp.status_code)
+                if resp.status_code == 409:
+                    next_pending += 1
+            pending_followers = next_pending
+            if pending_followers == 0:
+                break
+            current_time += float(server.DOWNLOAD_LOCK_WAIT_SECONDS)
+        assert pending_followers == 0, "followers did not succeed within retry schedule"
 PY
 then
   pass "rate limiter separates clients behind a trusted proxy and ignores untrusted addresses"

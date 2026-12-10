@@ -295,6 +295,7 @@ REMOTE_HTTP_TIMEOUT: Final = (
     REMOTE_HTTP_READ_TIMEOUT_SECONDS,
 )
 DUPLICATE_CONVERSION_WAIT_SECONDS: Final = int(os.getenv("DUPLICATE_CONVERSION_WAIT_SECONDS", "2"))
+DOWNLOAD_LOCK_WAIT_SECONDS: Final = 5
 MAX_CONCURRENT_CONVERSIONS: Final = max(1, int(os.getenv("MAX_CONCURRENT_CONVERSIONS", "2")))
 PROBE_UPLOAD_RATE_LIMIT_PER_MINUTE: Final = int(
     os.getenv("PROBE_UPLOAD_RATE_LIMIT_PER_MINUTE", "40")
@@ -4787,7 +4788,7 @@ def download_module(
     *,
     cache_label,
     external_label,
-    wait_seconds=DUPLICATE_CONVERSION_WAIT_SECONDS,
+    wait_seconds=DOWNLOAD_LOCK_WAIT_SECONDS,
 ):
     """Materialize a downloaded file and report cache-hit state.
 
