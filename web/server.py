@@ -4497,9 +4497,22 @@ def prepare_probed_source_from_payload(data):
     return ResolvedModuleSource(module_path=probed_path, filename=filename), None
 
 
-def _has_raw_url_whitespace(raw_url: object) -> bool:
-    """Return True if a raw URL string contains unencoded internal whitespace."""
-    return isinstance(raw_url, str) and any(ch.isspace() for ch in raw_url.strip())
+def _reject_raw_remote_url_reason(raw_url: object) -> str | None:
+    """Validate raw untrusted remote URL shape before any normalization or DNS lookup."""
+    if not isinstance(raw_url, str):
+        return "non-string URL"
+    if len(raw_url) > MAX_REMOTE_URL_LENGTH:
+        return f"oversized URL (length={len(raw_url)}, limit={MAX_REMOTE_URL_LENGTH})"
+    trimmed = raw_url.strip()
+    if any(ch.isspace() for ch in trimmed):
+        return "raw unencoded whitespace"
+    parsed_raw = urllib.parse.urlparse(trimmed)
+    raw_host = (parsed_raw.hostname or "").lower()
+    if parsed_raw.params and not (
+        is_test_features_enabled() and raw_host == "uade-test-http-server"
+    ):
+        return "literal semicolon params segment"
+    return None
 
 
 def is_safe_url(u, *, context):
@@ -4507,14 +4520,19 @@ def is_safe_url(u, *, context):
     Reject private/LAN/loopback/non-HTTP(S) URLs for SSRF defense,
     including IDN/punycode normalization.
     """
+    if not isinstance(u, str):
+        logger.info("is_safe_url: rejected non-string URL")
+        return False
+    if len(u) > MAX_REMOTE_URL_LENGTH:
+        logger.info(
+            "is_safe_url: rejected oversized URL (length=%d, limit=%d)",
+            len(u),
+            MAX_REMOTE_URL_LENGTH,
+        )
+        return False
+
+    sanitized_url_for_log = sanitized_url(u)
     try:
-        # Prepare a safe, normalized string for logging
-        sanitized_url_for_log = sanitized_url(u)
-
-        if not isinstance(u, str) or len(u) > MAX_REMOTE_URL_LENGTH:
-            logger.info(f"is_safe_url: rejected oversized/non-string URL: {sanitized_url_for_log}")
-            return False
-
         parsed = urllib.parse.urlparse(u)
         if parsed.scheme not in ("http", "https"):
             logger.info(
@@ -4542,13 +4560,6 @@ def is_safe_url(u, *, context):
             return True  # Allow immediately, skipping IP and other checks
 
         # Run cheap pure-CPU syntax checks before blocking DNS resolution.
-        if parsed.params:
-            logger.info(
-                "is_safe_url: rejected URL due to semicolon params segment "
-                f"for URL: {sanitized_url_for_log}"
-            )
-            return False
-
         unquoted_path = urllib.parse.unquote(parsed.path)
         unquoted_query = urllib.parse.unquote(parsed.query)
         unquoted_fragment = urllib.parse.unquote(parsed.fragment)
@@ -4649,6 +4660,14 @@ def is_safe_url(u, *, context):
 
 def ensure_safe_remote_url(u, *, context="URL"):
     """Normalize untrusted input and reject any URL that fails SSRF validation."""
+    if isinstance(u, str) and len(u) > MAX_REMOTE_URL_LENGTH:
+        logger.info(
+            "ensure_safe_remote_url: rejected oversized %s (length=%d, limit=%d)",
+            context,
+            len(u),
+            MAX_REMOTE_URL_LENGTH,
+        )
+        raise ValueError(f"Unsafe or disallowed {context.lower()} provided")
     normalized_url = sanitized_url(u, log=False)
     if not normalized_url or not is_safe_url(normalized_url, context=context):
         raise ValueError(f"Unsafe or disallowed {context.lower()} provided")
@@ -4867,12 +4886,13 @@ def ensure_sample_alias(sample_path, sample_alias_path):
 def prepare_remote_module_source(url, sample_url=None):
     """Validate, download, and resolve a remote module source for probe/convert routes."""
     remote_prepare_started_at = time.perf_counter()
-    if _has_raw_url_whitespace(url) or (sample_url and _has_raw_url_whitespace(sample_url)):
-        logger.info(
-            "prepare_remote_module_source: rejected URL with raw unencoded whitespace: %s",
-            sanitized_url(url if _has_raw_url_whitespace(url) else sample_url),
-        )
-        return None, json_response({"error": "Unsafe or disallowed URL provided"}, 400)
+    for label, candidate in (("module URL", url), ("sample URL", sample_url)):
+        if label == "sample URL" and not candidate:
+            continue
+        rejection = _reject_raw_remote_url_reason(candidate)
+        if rejection:
+            logger.info("prepare_remote_module_source: rejected %s due to %s", label, rejection)
+            return None, json_response({"error": "Unsafe or disallowed URL provided"}, 400)
     try:
         url = ensure_safe_remote_url(url, context="module URL before cache lookup")
         if sample_url:
