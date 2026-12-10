@@ -2183,12 +2183,32 @@ let currentTrackArtist = "Amiga Module";
 let castMediaEndedHandled = false;
 let isCastSeeking = false;
 let castSdkLoadStarted = false;
+let castSessionGeneration = 0;
+let castLoadGeneration = 0;
+
+function getActivePlaybackTime() {
+  if (isCastConnected && isCastPlaybackActive && castRemotePlayer) {
+    return castRemotePlayer.currentTime || 0;
+  }
+  return audioPlayer ? audioPlayer.currentTime || 0 : 0;
+}
+
+function syncSubsongButtonsDisabledState() {
+  const disableForCast =
+    isCastConnected &&
+    isCastPlaybackActive &&
+    (!castRemotePlayer || !castRemotePlayer.canSeek);
+  document.querySelectorAll(".subsong-btn").forEach((btn) => {
+    btn.disabled = isUiLocked || disableForCast;
+  });
+}
 
 function syncCastPlayerControlsUi() {
   const showCastControls = isCastConnected && isCastPlaybackActive;
   if (audioPlayer) {
     audioPlayer.hidden = showCastControls;
   }
+  syncSubsongButtonsDisabledState();
   if (!castPlayerControls) {
     return;
   }
@@ -2289,14 +2309,34 @@ async function loadCurrentTrackOnCast(startTime = 0) {
     loadRequest.currentTime = startTime;
   }
   castMediaEndedHandled = false;
+  const expectedSession = session;
+  const expectedSessionGen = castSessionGeneration;
+  const expectedLoadGen = ++castLoadGeneration;
+  const expectedLoadId = playbackLoadId;
+  const expectedPlayUrl = currentPlayUrl;
+
+  const isStillCurrent = () =>
+    isCastConnected &&
+    castContext &&
+    castContext.getCurrentSession() === expectedSession &&
+    castSessionGeneration === expectedSessionGen &&
+    castLoadGeneration === expectedLoadGen &&
+    playbackLoadId === expectedLoadId &&
+    currentPlayUrl === expectedPlayUrl;
 
   try {
     await session.loadMedia(loadRequest);
+    if (!isStillCurrent()) {
+      return false;
+    }
     isCastPlaybackActive = true;
     updateCastButtonUi();
     return true;
   } catch (err) {
     console.error("Cast loadMedia error:", err);
+    if (!isStillCurrent()) {
+      return false;
+    }
     isCastPlaybackActive = false;
     updateCastButtonUi();
     return false;
@@ -2342,11 +2382,23 @@ function handleCastApiAvailable(available) {
       event.sessionState === framework.SessionState.SESSION_STARTED ||
       event.sessionState === framework.SessionState.SESSION_RESUMED
     ) {
+      castSessionGeneration += 1;
+      const sessionGen = castSessionGeneration;
+      const expectedSession = castContext.getCurrentSession();
       isCastConnected = true;
       if (currentPlayUrl) {
+        const loadId = playbackLoadId;
         const resumeAt = audioPlayer.currentTime || 0;
         // Preserve local playback until the receiver accepts the track.
         loadCurrentTrackOnCast(resumeAt).then((loaded) => {
+          const stillSameSession =
+            isCastConnected &&
+            castSessionGeneration === sessionGen &&
+            castContext.getCurrentSession() === expectedSession &&
+            playbackLoadId === loadId;
+          if (!stillSameSession) {
+            return;
+          }
           if (loaded) {
             audioPlayer.pause();
             showStatus("Connected to Cast device.", "info");
@@ -2363,6 +2415,8 @@ function handleCastApiAvailable(available) {
         showStatus("Connected to Cast device.", "info");
       }
     } else if (event.sessionState === framework.SessionState.SESSION_ENDED) {
+      castSessionGeneration += 1;
+      castLoadGeneration += 1;
       const resumeAt = castRemotePlayer ? castRemotePlayer.currentTime || 0 : 0;
       isCastConnected = false;
       isCastPlaybackActive = false;
@@ -2622,13 +2676,19 @@ function playFile(
 
   if (isCastConnected && castContext && castContext.getCurrentSession()) {
     const loadId = playbackLoadId;
+    const sessionGen = castSessionGeneration;
+    const expectedSession = castContext.getCurrentSession();
     loadCurrentTrackOnCast(0).then((loaded) => {
       if (playbackLoadId !== loadId) {
         return;
       }
-      if (loaded) {
+      const stillSameSession =
+        isCastConnected &&
+        castSessionGeneration === sessionGen &&
+        castContext.getCurrentSession() === expectedSession;
+      if (loaded && stillSameSession) {
         audioPlayer.pause();
-      } else {
+      } else if (!loaded && stillSameSession) {
         showStatus("Could not load track on Cast device. Playing locally instead.", "error");
         startLocalPlayback();
       }
@@ -2749,9 +2809,7 @@ function updateMediaSessionNavigationHandlers() {
     if (isUiLocked) {
       return;
     }
-    const activeTime = isCastConnected && isCastPlaybackActive && castRemotePlayer
-      ? castRemotePlayer.currentTime || 0
-      : audioPlayer.currentTime;
+    const activeTime = getActivePlaybackTime();
     updateCurrentSubsongIndex(activeTime);
     const start = currentSubsongDurations.slice(0, currentSubsongIndex)
       .reduce((sum, duration) => sum + duration, 0);
@@ -2833,19 +2891,16 @@ function updateSubsongNavigation() {
 
   container.appendChild(label);
   container.appendChild(buttonsContainer);
+  syncSubsongButtonsDisabledState();
 }
 
 function jumpToSubsong(startTime) {
-  if (
-    isCastConnected &&
-    isCastPlaybackActive &&
-    castRemotePlayer &&
-    castRemotePlayerController &&
-    castRemotePlayer.canSeek
-  ) {
-    castRemotePlayer.currentTime = startTime;
-    castRemotePlayerController.seek();
-    updateCurrentSubsongIndex(startTime);
+  if (isCastConnected && isCastPlaybackActive) {
+    if (castRemotePlayer && castRemotePlayerController && castRemotePlayer.canSeek) {
+      castRemotePlayer.currentTime = startTime;
+      castRemotePlayerController.seek();
+      updateCurrentSubsongIndex(startTime);
+    }
     return;
   }
   if (audioPlayer) {
@@ -2873,7 +2928,7 @@ function updateCurrentSubsongIndex(overrideTime = null) {
     return;
   }
 
-  const currentTime = typeof overrideTime === "number" ? overrideTime : audioPlayer.currentTime;
+  const currentTime = typeof overrideTime === "number" ? overrideTime : getActivePlaybackTime();
   let cumulativeTime = 0;
   let subsongIndex = currentSubsongDurations.length - 1;
 
