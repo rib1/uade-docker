@@ -10,6 +10,7 @@ import errno
 import fnmatch
 import gzip
 import hashlib
+import heapq
 import ipaddress
 import json
 import logging
@@ -598,6 +599,7 @@ class InMemoryRateLimiter:
     """Lightweight thread-safe sliding-window rate limiter using only the Python stdlib."""
 
     MAX_BUCKETS: Final = 10_000
+    MAX_RECLAIM_STEPS: Final = 64
 
     def __init__(
         self,
@@ -607,16 +609,24 @@ class InMemoryRateLimiter:
         default_limits=(),
         enabled=True,
         max_buckets: int = MAX_BUCKETS,
+        max_reclaim_steps: int = MAX_RECLAIM_STEPS,
     ):
         if max_buckets <= 0:
             raise ValueError("max_buckets must be positive")
+        if max_reclaim_steps <= 0:
+            raise ValueError("max_reclaim_steps must be positive")
         self._key_func = key_func
         self.enabled = enabled
         self._max_buckets = max_buckets
+        self._max_reclaim_steps = max_reclaim_steps
         self._default_limits = tuple(_parse_rate_limit(spec) for spec in default_limits)
         self._exempt_views: set[object] = set()
         self._route_limits: dict[object, list[tuple[int, float, object]]] = {}
+        # Map (scope, client_key) -> (timestamps, expires_at).
+        # _expiry_heap keeps one (expires_at, bucket_key) entry per stored bucket
+        # and lazily refreshes entries whose expiry advanced on later hits.
         self._buckets: dict[tuple[str, str], tuple[deque[float], float]] = {}
+        self._expiry_heap: list[tuple[float, tuple[str, str]]] = []
         self._lock = threading.Lock()
         if app is not None:
             app.before_request(self._check_request_limit)
@@ -638,14 +648,25 @@ class InMemoryRateLimiter:
 
         return decorator
 
-    def _prune_expired_buckets(self, now: float) -> None:
-        expired_keys = [
-            key
-            for key, (entries, window_seconds) in self._buckets.items()
-            if not entries or entries[-1] <= now - window_seconds
-        ]
-        for key in expired_keys:
-            del self._buckets[key]
+    def _reclaim_expired_buckets(self, now: float, target_size: int) -> None:
+        """Reclaim expired buckets in bounded steps without ever evicting live quotas."""
+        steps = 0
+        while (
+            self._expiry_heap
+            and len(self._buckets) > target_size
+            and steps < self._max_reclaim_steps
+            and self._expiry_heap[0][0] <= now
+        ):
+            steps += 1
+            _, key = heapq.heappop(self._expiry_heap)
+            entry = self._buckets.get(key)
+            if entry is None:
+                continue
+            expires_at = entry[1]
+            if expires_at <= now:
+                del self._buckets[key]
+            else:
+                heapq.heappush(self._expiry_heap, (expires_at, key))
 
     def _check_request_limit(self):
         if not self.enabled:
@@ -677,32 +698,36 @@ class InMemoryRateLimiter:
         with self._lock:
             now = time.monotonic()
             checked_buckets: list[tuple[tuple[str, str], deque[float], float]] = []
+            needed_slots = 0
             for scope, max_hits, window_seconds in active_rules:
                 bucket_key = (scope, client_key)
                 entry = self._buckets.get(bucket_key)
                 if entry is not None:
-                    bucket, _ = entry
+                    bucket = entry[0]
                     cutoff = now - window_seconds
                     while bucket and bucket[0] <= cutoff:
                         bucket.popleft()
                     if len(bucket) >= max_hits:
-                        # Keep actively rate-limited buckets hot in LRU order.
-                        self._buckets.pop(bucket_key)
-                        self._buckets[bucket_key] = (bucket, window_seconds)
                         abort(429)
                 else:
                     bucket = deque()
+                    needed_slots += 1
                 checked_buckets.append((bucket_key, bucket, window_seconds))
 
+            if needed_slots > 0 and len(self._buckets) + needed_slots > self._max_buckets:
+                target_size = max(self._max_buckets - needed_slots, 0)
+                self._reclaim_expired_buckets(now, target_size)
+                # Explicit fail-closed overflow policy: never evict live quotas.
+                if len(self._buckets) + needed_slots > self._max_buckets:
+                    abort(429)
+
             for bucket_key, bucket, window_seconds in checked_buckets:
-                if bucket_key in self._buckets:
-                    self._buckets.pop(bucket_key)
-                elif len(self._buckets) >= self._max_buckets:
-                    self._prune_expired_buckets(now)
-                    if len(self._buckets) >= self._max_buckets:
-                        del self._buckets[next(iter(self._buckets))]
+                is_new = bucket_key not in self._buckets
                 bucket.append(now)
-                self._buckets[bucket_key] = (bucket, window_seconds)
+                expires_at = now + window_seconds
+                self._buckets[bucket_key] = (bucket, expires_at)
+                if is_new:
+                    heapq.heappush(self._expiry_heap, (expires_at, bucket_key))
 
 
 def rate_limit_client_ip():

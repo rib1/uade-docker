@@ -91,7 +91,6 @@ scope_limiter = server.InMemoryRateLimiter(
     server.rate_limit_client_ip,
     app=scope_app,
     default_limits=("1 per hour",),
-    max_buckets=2,
 )
 
 
@@ -132,13 +131,14 @@ with patch.object(server.time, "monotonic", side_effect=lambda: clock[0]):
             range_hdr = {"X-Forwarded-For": "203.0.113.10", "Range": "bytes=0-1023"}
             assert client.get("/download", headers=range_hdr).status_code == 200
 
-# Verify expired buckets are reclaimed before evicting any active quota.
+# Verify bounded expired-bucket reclamation and fail-closed overflow (never evicting live quotas).
 evict_app = Flask(__name__)
-server.InMemoryRateLimiter(
+evict_limiter = server.InMemoryRateLimiter(
     server.rate_limit_client_ip,
     app=evict_app,
-    default_limits=("1 per minute",),
+    default_limits=("2 per minute",),
     max_buckets=2,
+    max_reclaim_steps=1,
 )
 
 
@@ -150,21 +150,32 @@ def route_item():
 clock = [10.0]
 with patch.object(server.time, "monotonic", side_effect=lambda: clock[0]):
     with evict_app.test_client() as client:
+        # Fill both live bucket slots (client 1 at t=10, client 2 at t=11).
         assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 200
         clock[0] = 11.0
         assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.2"}).status_code == 200
 
-        # Advance so client 1 (t=10) is expired, while client 2 (t=11) is still active.
-        clock[0] = 70.5
-        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.3"}).status_code == 200
-        # Client 2's active quota must still be enforced (client 1's expired bucket was reclaimed).
-        clock[0] = 70.6
-        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.2"}).status_code == 429
+        # When all buckets are live, a new client fails closed (429) without evicting live quotas.
+        clock[0] = 12.0
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.3"}).status_code == 429
 
-        # All buckets are now active; client 2 was just active at 70.6 while client 3 was idle since 70.5.
-        clock[0] = 70.7
-        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.4"}).status_code == 200
-        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.2"}).status_code == 429
+        # Refresh client 1 at t=20 (extends its expiry to 80.0 and exhausts its 2/min quota).
+        clock[0] = 20.0
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 200
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 429
+
+        # At t=71.5, client 2 (expiry 71.0) is expired while client 1 (expiry 80.0) is still live.
+        # With max_reclaim_steps=1, the first attempt lazily refreshes client 1's heap entry
+        # and fails closed; the next attempt reclaims client 2 in 1 step and allows client 3.
+        clock[0] = 71.5
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.3"}).status_code == 429
+        clock[0] = 71.6
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.3"}).status_code == 200
+        # Client 1 still holds its t=20.0 hit (1/2 used in [11.6, 71.6]), so 1 hit succeeds and the next is 429.
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 200
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 429
+        assert len(evict_limiter._buckets) == 2
+        assert len(evict_limiter._expiry_heap) == 2
 PY
 then
   pass "rate limiter separates clients behind a trusted proxy and ignores untrusted addresses"

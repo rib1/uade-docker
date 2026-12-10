@@ -599,7 +599,7 @@ Local deployments default to `RATE_LIMIT_DISABLED=1`, which also disables the br
 `RATE_LIMIT_TRUSTED_PROXY_HOPS` selects an entry from the right of `X-Forwarded-For` for the rate-limit key. The direct Cloud Run deployment uses `1` for the rightmost entry. With a value of `0`, or if the selected address is missing or invalid, the limiter uses the connection IP. Verify the header chain before configuring another ingress, such as a load balancer or AWS function endpoint.
 
 > **Note:**
-> Rate limits are enforced in memory per instance/pod (with bounded per-instance bucket storage). In multi-instance/cloud deployments, quotas are not shared across instances.
+> Rate limits are enforced in memory per instance/pod with bounded bucket storage (`10,000` live buckets per process). Expired buckets are reclaimed in bounded steps without evicting active quotas; if all buckets are simultaneously live, new client keys fail closed with HTTP `429` until a bucket expires. In multi-instance/cloud deployments, quotas are not shared across instances.
 
 You can adjust limits via the `RATE_LIMIT` and `RATE_LIMIT_DISABLED` environment variables and endpoint decorators in `server.py`.
 
