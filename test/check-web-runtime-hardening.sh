@@ -176,6 +176,45 @@ with patch.object(server.time, "monotonic", side_effect=lambda: clock[0]):
         assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 429
         assert len(evict_limiter._buckets) == 2
         assert len(evict_limiter._expiry_heap) == 2
+
+# Verify multi-rule requests cannot exceed max_buckets when reclamation drops one of their own expired buckets.
+multi_app = Flask(__name__)
+multi_limiter = server.InMemoryRateLimiter(
+    server.rate_limit_client_ip,
+    app=multi_app,
+    default_limits=("5 per minute",),
+    max_buckets=2,
+)
+second_rule_exempt = [True]
+
+
+@multi_app.route("/multi")
+@multi_limiter.limit("5 per minute")
+@multi_limiter.limit("5 per hour", exempt_when=lambda: second_rule_exempt[0])
+def route_multi():
+    return "multi"
+
+
+@multi_app.route("/other")
+def route_other():
+    return "other"
+
+
+clock = [10.0]
+with patch.object(server.time, "monotonic", side_effect=lambda: clock[0]):
+    with multi_app.test_client() as client:
+        # Bucket 1: /multi rule 0 for client 1 (expires at 70.0).
+        assert client.get("/multi", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 200
+        # Bucket 2: /other for client 2 (live until 110.0).
+        clock[0] = 50.0
+        assert client.get("/other", headers={"X-Forwarded-For": "203.0.113.2"}).status_code == 200
+        # At t=80.0, bucket 1 is expired and bucket 2 is live. Enabling rule 1 means /multi needs
+        # 2 slots total after reclamation removes bucket 1; with 1 live bucket remaining, cap=2 must reject.
+        clock[0] = 80.0
+        second_rule_exempt[0] = False
+        assert client.get("/multi", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 429
+        assert len(multi_limiter._buckets) <= 2
+        assert len(multi_limiter._expiry_heap) == len(multi_limiter._buckets)
 PY
 then
   pass "rate limiter separates clients behind a trusted proxy and ignores untrusted addresses"
