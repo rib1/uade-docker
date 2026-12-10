@@ -570,6 +570,7 @@ async function fetchConversionResponseWithRetry(
   {
     nonJsonMessage = "Conversion returned a non-JSON response",
     processingStatusMessage = "Still converting, retrying...",
+    showProcessingStatus = true,
   } = {},
 ) {
   let response;
@@ -587,7 +588,15 @@ async function fetchConversionResponseWithRetry(
       return { response, data };
     }
 
-    showStatus(processingStatusMessage, "info");
+    if (showProcessingStatus) {
+      const isDownloadWait = String(data?.error || "")
+        .toLowerCase()
+        .includes("download");
+      showStatus(
+        isDownloadWait ? "Still downloading, retrying..." : processingStatusMessage,
+        "info",
+      );
+    }
     await new Promise((resolve) => {
       window.setTimeout(resolve, PROCESSING_RETRY_DELAYS_MS[attempt]);
     });
@@ -664,15 +673,11 @@ async function performProbeRequest(
   }
 
   try {
-    const response = await fetch(endpoint, requestOptions);
-    const contentType = response.headers.get("content-type") || "";
-    const isJsonResponse = contentType.includes("application/json");
-
-    if (!isJsonResponse) {
-      throw new Error("Probe returned a non-JSON response");
-    }
-
-    const data = await response.json();
+    const { response, data } = await fetchConversionResponseWithRetry(endpoint, requestOptions, {
+      nonJsonMessage: "Probe returned a non-JSON response",
+      processingStatusMessage: "Still downloading, retrying...",
+      showProcessingStatus: showErrorStatus,
+    });
 
     if (!response.ok) {
       if (showErrorStatus) {

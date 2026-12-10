@@ -256,6 +256,34 @@ with (
     assert len(accepted) == 2, accepted
     assert "before cache lookup" in accepted[0], accepted
     assert "before HTTP fetch" in accepted[1], accepted
+    assert get.call_args.kwargs.get("timeout") == server.REMOTE_HTTP_TIMEOUT, get.call_args
+
+# Request-triggered local cleanup must never block when LOCAL_CLEANUP_LOCK is held,
+# and download_module must return a retryable 409 within the short wait budget.
+with server.LOCAL_CLEANUP_LOCK:
+    with patch.object(
+        server, "_cleanup_old_files_impl", side_effect=AssertionError("cleanup should not run")
+    ):
+        server.run_local_cleanup_locked(source="request")
+
+with TemporaryDirectory() as tmp_dir, server.app.app_context():
+    cached_path = Path(tmp_dir) / "test.mod_deadbeef"
+    lock_path = cached_path.with_suffix(f"{cached_path.suffix}.lock")
+    lock_path.touch()
+    started = server.time.monotonic()
+    hit, err = server.download_module(
+        "https://example.com/test.mod",
+        cached_path,
+        cache_label="module",
+        external_label="module",
+        wait_seconds=0.3,
+    )
+    elapsed = server.time.monotonic() - started
+    assert not hit and err is not None
+    assert err.status_code == 409
+    assert elapsed < 1.5, elapsed
+    payload = err.get_json()
+    assert payload["status"] == "processing" and payload["retryable"] is True
 PY
 then
   pass "multiply encoded module URL keeps its outbound path and logs both validation stages"
