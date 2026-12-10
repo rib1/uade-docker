@@ -228,6 +228,8 @@ retry_match = re.search(
     app_js_text,
 )
 assert retry_match is not None, "DOWNLOAD_PROCESSING_RETRY_DELAYS_MS not found in app.js"
+assert "function isDownloadProcessingResponse(data)" in app_js_text
+assert 'data?.phase !== undefined && data?.phase !== null' in app_js_text and '"Download in progress."' in app_js_text
 download_retry_delays_s = [
     int(tok.strip()) / 1000.0 for tok in retry_match.group(1).split(",") if tok.strip()
 ]
@@ -259,12 +261,31 @@ def simulated_convert_url():
     return server.json_response({"success": True, "file_id": "a" * 32}, 200)
 
 
+@quota_app.route("/legacy-download", methods=["POST"])
+@quota_limiter.limit(f"{server.CONVERSION_RATE_LIMIT_PER_MINUTE} per minute")
+def simulated_legacy_download():
+    # Simulates a rolled-back server omitting the explicit phase field.
+    if quota_clock[0] + server.DOWNLOAD_LOCK_WAIT_SECONDS < download_complete_at:
+        return server.json_response(
+            {"error": "Download in progress.", "status": "processing", "retryable": True}, 409
+        )
+    return server.json_response({"success": True, "file_id": "a" * 32}, 200)
+
+
 with patch.object(server.time, "monotonic", side_effect=lambda: quota_clock[0]):
     with quota_app.test_client() as client:
-        for idx, route_path in enumerate(("/probe-url", "/convert-url")):
+        for idx, route_path in enumerate(("/probe-url", "/convert-url", "/legacy-download")):
             shared_ip = {"X-Forwarded-For": f"203.0.113.{77 + idx}"}
             quota_clock[0] = 0.0
-            assert client.post(route_path, headers=shared_ip).status_code == 409
+            first_resp = client.post(route_path, headers=shared_ip)
+            assert first_resp.status_code == 409
+            first_body = first_resp.get_json()
+            is_download = (
+                first_body["phase"] == "download"
+                if first_body.get("phase") is not None
+                else first_body.get("error") == "Download in progress."
+            )
+            assert is_download, (route_path, first_body)
             pending_followers = 4
             for _ in range(pending_followers):
                 assert client.post(route_path, headers=shared_ip).status_code == 409
