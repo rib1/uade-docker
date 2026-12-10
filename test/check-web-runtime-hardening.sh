@@ -325,6 +325,26 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert probe_resp.status_code == 200
                 assert probe_resp.get_json()["playable"] is True
 
+        # Transient FileNotFoundError during fast-path lookup must fall back cleanly to extraction.
+        original_cached_lookup = server._cached_conversion_result
+        lookup_calls = {"count": 0}
+
+        def flaky_cached_lookup(*args, **kwargs):
+            lookup_calls["count"] += 1
+            if lookup_calls["count"] == 1:
+                raise FileNotFoundError("transient cache eviction during fast-path lookup")
+            return original_cached_lookup(*args, **kwargs)
+
+        with (
+            patch.object(server, "_cached_conversion_result", side_effect=flaky_cached_lookup),
+            server.app.test_request_context("/convert-url", method="POST"),
+        ):
+            flaky_resp = server.process_module_and_respond(
+                zip_path, "space_debris.zip", url_cached=True
+            )
+            assert flaky_resp.status_code == 200
+            assert flaky_resp.get_json()["file_id"] == file_id
+
         # Evicting the cached audio must fall back cleanly to normal extraction and reconversion.
         (converted_dir / f"{file_id}.flac").unlink(missing_ok=True)
         (cache_dir / f"{file_id}.flac").unlink(missing_ok=True)

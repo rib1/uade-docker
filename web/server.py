@@ -3738,13 +3738,21 @@ def process_module_and_respond(
             inner_hash, cached_filename = cached_archive
             cached_metadata = load_metadata_cache(inner_hash)
             if cached_metadata:
-                cached_result = _cached_conversion_result(
-                    inner_hash,
-                    player_format=cached_metadata.get("player_format", "Module"),
-                    module_name=cached_metadata.get("module_name"),
-                    module_format=cached_metadata.get("module_format"),
-                    subsongs=cached_metadata.get("subsongs", 1),
-                )
+                try:
+                    cached_result = _cached_conversion_result(
+                        inner_hash,
+                        player_format=cached_metadata.get("player_format", "Module"),
+                        module_name=cached_metadata.get("module_name"),
+                        module_format=cached_metadata.get("module_format"),
+                        subsongs=cached_metadata.get("subsongs", 1),
+                    )
+                except FileNotFoundError:
+                    logger.info(
+                        "Cached audio vanished during %s fast-path lookup for %s; falling back",
+                        archive_type,
+                        inner_hash,
+                    )
+                    cached_result = None
                 if cached_result:
                     logger.info(
                         "Skipping %s re-extraction on cache hit: %s -> %s",
