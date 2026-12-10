@@ -2178,6 +2178,7 @@ let isCastPlaybackActive = false;
 let castStateValue = "NO_DEVICES_AVAILABLE";
 let currentPlayUrl = null;
 let currentAudioFormat = "wav";
+let currentCastTrackTitle = "Amiga Module";
 let currentTrackArtist = "Amiga Module";
 let castMediaEndedHandled = false;
 let isCastSeeking = false;
@@ -2274,7 +2275,7 @@ async function loadCurrentTrackOnCast(startTime = 0) {
   mediaInfo.streamType = mediaNamespace.StreamType.BUFFERED;
 
   const metadata = new mediaNamespace.MusicTrackMediaMetadata();
-  metadata.title = currentPlayableTrackName || "Amiga Module";
+  metadata.title = currentCastTrackTitle || "Amiga Module";
   metadata.artist = currentTrackArtist || "Amiga Module";
   metadata.albumName = "UADE Web Player";
   metadata.images = [
@@ -2523,6 +2524,7 @@ function playFile(
   currentPlayUrl = playUrl;
   currentAudioFormat = audioFormat || "wav";
   currentPlayableTrackName = moduleName || "Module";
+  currentCastTrackTitle = moduleName || "Amiga Module";
   currentPlayableTrackFormat = moduleFormat || playerFormat || "Module";
   currentTrackArtist = moduleFormat || playerFormat || "Amiga Module";
   currentSubsongs = parseInt(subsongs) || 1;
