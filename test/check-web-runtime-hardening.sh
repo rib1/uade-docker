@@ -45,15 +45,19 @@ fi
 
 # Keep cloud-client quotas separate and ignore untrusted entries in the header.
 if RATE_LIMIT_DISABLED=0 RATE_LIMIT_TRUSTED_PROXY_HOPS=1 python3 - <<'PY'
-from unittest.mock import patch
+import sys
 
 from flask import Flask
-from flask_limiter import Limiter
 
 import server
 
+assert "flask_limiter" not in sys.modules
+assert "asyncio" not in sys.modules
+
+from unittest.mock import patch
+
 probe = Flask(__name__)
-Limiter(server.rate_limit_client_ip, app=probe, default_limits=["1 per minute"], storage_uri="memory://")
+server.InMemoryRateLimiter(server.rate_limit_client_ip, app=probe, default_limits=["1 per minute"])
 probe.add_url_rule("/", view_func=lambda: "ok")
 
 with probe.test_client() as client:

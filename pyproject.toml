@@ -130,8 +130,6 @@ module = [
     "google.cloud",
     "google.api_core.exceptions",
     "flask",
-    "flask_limiter",
-    "flask_limiter.util",
     "werkzeug.utils",
 ]
 ignore_missing_imports = true
