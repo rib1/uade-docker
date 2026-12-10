@@ -568,6 +568,13 @@ function handleSuccessfulConversionPlayback(
   }
 }
 
+function isDownloadProcessingResponse(data) {
+  if (data?.phase !== undefined && data?.phase !== null) {
+    return data.phase === "download";
+  }
+  return String(data?.error || "").trim() === "Download in progress.";
+}
+
 async function fetchConversionResponseWithRetry(
   endpoint,
   options,
@@ -591,7 +598,7 @@ async function fetchConversionResponseWithRetry(
       return { response, data };
     }
 
-    const isDownloadWait = data?.phase === "download";
+    const isDownloadWait = isDownloadProcessingResponse(data);
     const activeDelays = isDownloadWait ? downloadRetryDelaysMs : retryDelaysMs;
     const activeAttempt = isDownloadWait ? downloadAttempt : conversionAttempt;
     if (activeAttempt >= activeDelays.length) {
