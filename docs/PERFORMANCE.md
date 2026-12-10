@@ -101,6 +101,35 @@ Baseline image digest was
 the tested deferred image was
 `sha256:874d424576cc5927d1c8003b7c73e4d1164c2109e25e193c26b033438f03d335`.
 
+### Cold-Start Import & Runtime Optimizations (2026-12-10)
+
+On 2026-12-10, PRs #318–#323 combined server-rendered footer metadata (removing
+the startup `GET /health` fetch), deferred `requests` import, baked
+`/opt/uade-web/uade-version`, precompiled `/app/server.py`, direct `/usr/local`
+Python package installation (removing the `/opt/venv` duplicate layer while
+preserving derived-image `pip install` compatibility), and replacing
+`Flask-Limiter` with a stdlib `InMemoryRateLimiter` (dropping 6 transitive
+packages).
+
+Live Cloud Run measurements from Cloud Logging (`us-central1`, 1 CPU, 2Gi
+memory, concurrency 8, CPU boost off, 1s HTTP `/health` startup probe) compared
+baseline revision `uade-web-player-00502-nk6` (`b3a0778`) against post-merge
+revision `uade-web-player-00516-l9v` (`f025689`), with intermediate revision
+`uade-web-player-00515-mfj` (`6a85f2d`, before PR #323):
+
+| Measurement (Cloud Run gVisor) | Baseline (`00502-nk6`) | After PR #322 (`00515-mfj`) | After PR #323 (`00516-l9v`) |
+| --- | ---: | ---: | ---: |
+| Cold-start HTTP request (`AUTOSCALING`) | `4.067s` (`GET /`) | — | `2.051s` (`GET /health`) |
+| Worker boot (`Booting worker` → `Starting UADE Web Player`) | `2.268s` – `2.652s` | `1.036s` (autoscale) / `1.638s` (rollout) | `0.733s` (autoscale) / `0.757s` (rollout) |
+| Total instance boot (`Starting new instance` → `Starting UADE Web Player`) | `3.518s` (autoscale) / `3.748s` (rollout) | `2.139s` (autoscale) / `3.671s` (rollout) | `2.125s` (autoscale) / `2.153s` (rollout) |
+
+These are single-revision production rollout/autoscale observations rather than
+a multi-trial tail-latency A/B, so treat them as directional production
+evidence rather than an SLO. The gVisor savings (`-1.54s` to `-1.92s` on worker
+boot, `-2.02s` on cold-start request latency) were much larger than local
+Docker timings because gVisor amplifies per-file syscall (`open`/`stat`/`read`)
+and `fork+exec` overhead during Python imports and startup subprocesses.
+
 ## Benchmark Entry Point
 
 Use the benchmark Compose overlay:
