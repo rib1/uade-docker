@@ -1125,13 +1125,14 @@ def json_response(data, status=200):
     return response
 
 
-def processing_response(error="Conversion in progress."):
-    """Return the standard retryable duplicate-conversion response."""
+def processing_response(error="Conversion in progress.", *, phase="conversion"):
+    """Return the standard retryable processing response with an explicit phase."""
     return json_response(
         {
             "error": error,
             "status": "processing",
             "retryable": True,
+            "phase": phase,
         },
         409,
     )
@@ -4883,7 +4884,7 @@ def download_module(
             touch_for_lru(cached_path)
             return True, None
         logger.warning(f"Timeout waiting for download of {sanitized_url(url)}.")
-        return False, processing_response("Download in progress.")
+        return False, processing_response("Download in progress.", phase="download")
     finally:
         if download_lock_acquired:
             lock_path.unlink(missing_ok=True)

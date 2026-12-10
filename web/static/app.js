@@ -568,6 +568,13 @@ function handleSuccessfulConversionPlayback(
   }
 }
 
+function isDownloadProcessingResponse(data) {
+  if (data?.phase !== undefined && data?.phase !== null) {
+    return data.phase === "download";
+  }
+  return String(data?.error || "").trim() === "Download in progress.";
+}
+
 async function fetchConversionResponseWithRetry(
   endpoint,
   options,
@@ -591,9 +598,7 @@ async function fetchConversionResponseWithRetry(
       return { response, data };
     }
 
-    const isDownloadWait = String(data?.error || "")
-      .toLowerCase()
-      .includes("download");
+    const isDownloadWait = isDownloadProcessingResponse(data);
     const activeDelays = isDownloadWait ? downloadRetryDelaysMs : retryDelaysMs;
     const activeAttempt = isDownloadWait ? downloadAttempt : conversionAttempt;
     if (activeAttempt >= activeDelays.length) {
@@ -692,7 +697,6 @@ async function performProbeRequest(
       nonJsonMessage: "Probe returned a non-JSON response",
       processingStatusMessage: "Still downloading, retrying...",
       showProcessingStatus: showErrorStatus,
-      retryDelaysMs: DOWNLOAD_PROCESSING_RETRY_DELAYS_MS,
     });
 
     if (!response.ok) {
