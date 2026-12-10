@@ -314,7 +314,6 @@ function readPinnedVersions() {
     gunicorn: webPins.gunicorn,
     werkzeug: webPins.werkzeug,
     requests: webPins.requests,
-    "flask-limiter": webPins["Flask-Limiter"],
     black: qualityPins.black,
     ruff: qualityPins.ruff,
     mypy: qualityPins.mypy,
@@ -339,11 +338,6 @@ function validatePinnedVersionMentions(relativePath, content, pinnedVersions) {
   const contentWithoutCodeBlocks = stripFencedCodeBlocks(content);
   const checks = [
     { label: "Flask", expected: pinnedVersions.flask, regex: /\bFlask\s+(\d+(?:\.\d+){0,2})\b/g },
-    {
-      label: "Flask-Limiter",
-      expected: pinnedVersions["flask-limiter"],
-      regex: /\bFlask-Limiter\s+(\d+(?:\.\d+){0,2})\b/g,
-    },
     {
       label: "Gunicorn",
       expected: pinnedVersions.gunicorn,

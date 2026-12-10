@@ -177,13 +177,13 @@ The Web Player Container uses a multi-stage Docker build: it copies the complete
 #### Rate Limiting
 
 - **Component:** Flask Application (Web Player)
-- **Technology:** Flask-Limiter (Python)
+- **Technology:** Python stdlib in-memory sliding-window limiter (`InMemoryRateLimiter`)
 - **Responsibilities:**
-  - Enforce per-endpoint and global rate limits to prevent abuse
-  - Limits are per instance/pod unless a distributed backend (e.g., Redis) is configured
+  - Enforce per-endpoint rate limits to prevent abuse
+  - Limits are enforced in memory per instance/pod
   - For exact limits, see the **[Rate Limiting section in the Web Player Documentation](WEB-PLAYER.md#rate-limiting)**.
 
-> Rate limiting logic is applied before request processing. In multi-instance/cloud deployments, limits are not global unless a shared backend is used.
+> Rate limiting logic is applied before request processing. In multi-instance/cloud deployments, limits are per instance and not shared across pods.
 
 ## Technology Stack
 

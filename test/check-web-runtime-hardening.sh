@@ -84,6 +84,87 @@ with patch.object(server, "RATE_LIMIT_TRUSTED_PROXY_HOPS", 0):
         environ_base={"REMOTE_ADDR": "192.0.2.1"},
     ):
         assert server.rate_limit_client_ip() == "192.0.2.1"
+
+# Verify per-endpoint default scope, route overrides with exempt_when, and bucket eviction.
+scope_app = Flask(__name__)
+scope_limiter = server.InMemoryRateLimiter(
+    server.rate_limit_client_ip,
+    app=scope_app,
+    default_limits=("1 per hour",),
+    max_buckets=2,
+)
+
+
+@scope_app.route("/a")
+def route_a():
+    return "a"
+
+
+@scope_app.route("/b")
+def route_b():
+    return "b"
+
+
+@scope_app.route("/download")
+@scope_limiter.limit(
+    "2 per minute",
+    exempt_when=lambda: server.request.headers.get("Range") is not None,
+)
+def route_download():
+    return "dl"
+
+
+clock = [10.0]
+with patch.object(server.time, "monotonic", side_effect=lambda: clock[0]):
+    with scope_app.test_client() as client:
+        hdr = {"X-Forwarded-For": "203.0.113.10"}
+        # Default limits are scoped per endpoint, not shared across endpoints.
+        assert client.get("/a", headers=hdr).status_code == 200
+        assert client.get("/a", headers=hdr).status_code == 429
+        assert client.get("/b", headers=hdr).status_code == 200
+        assert client.get("/b", headers=hdr).status_code == 429
+
+        # Explicit @limiter.limit() overrides default_limits, including exempt_when().
+        assert client.get("/download", headers=hdr).status_code == 200
+        assert client.get("/download", headers=hdr).status_code == 200
+        assert client.get("/download", headers=hdr).status_code == 429
+        for _ in range(5):
+            range_hdr = {"X-Forwarded-For": "203.0.113.10", "Range": "bytes=0-1023"}
+            assert client.get("/download", headers=range_hdr).status_code == 200
+
+# Verify expired buckets are reclaimed before evicting any active quota.
+evict_app = Flask(__name__)
+server.InMemoryRateLimiter(
+    server.rate_limit_client_ip,
+    app=evict_app,
+    default_limits=("1 per minute",),
+    max_buckets=2,
+)
+
+
+@evict_app.route("/item")
+def route_item():
+    return "ok"
+
+
+clock = [10.0]
+with patch.object(server.time, "monotonic", side_effect=lambda: clock[0]):
+    with evict_app.test_client() as client:
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 200
+        clock[0] = 11.0
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.2"}).status_code == 200
+
+        # Advance so client 1 (t=10) is expired, while client 2 (t=11) is still active.
+        clock[0] = 70.5
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.3"}).status_code == 200
+        # Client 2's active quota must still be enforced (client 1's expired bucket was reclaimed).
+        clock[0] = 70.6
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.2"}).status_code == 429
+
+        # All buckets are now active; client 2 was just active at 70.6 while client 3 was idle since 70.5.
+        clock[0] = 70.7
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.4"}).status_code == 200
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.2"}).status_code == 429
 PY
 then
   pass "rate limiter separates clients behind a trusted proxy and ignores untrusted addresses"

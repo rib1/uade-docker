@@ -599,13 +599,24 @@ class InMemoryRateLimiter:
 
     MAX_BUCKETS: Final = 10_000
 
-    def __init__(self, key_func, *, app=None, default_limits=(), enabled=True):
+    def __init__(
+        self,
+        key_func,
+        *,
+        app=None,
+        default_limits=(),
+        enabled=True,
+        max_buckets: int = MAX_BUCKETS,
+    ):
+        if max_buckets <= 0:
+            raise ValueError("max_buckets must be positive")
         self._key_func = key_func
         self.enabled = enabled
+        self._max_buckets = max_buckets
         self._default_limits = tuple(_parse_rate_limit(spec) for spec in default_limits)
         self._exempt_views: set[object] = set()
         self._route_limits: dict[object, list[tuple[int, float, object]]] = {}
-        self._buckets: dict[tuple[str, str], deque[float]] = {}
+        self._buckets: dict[tuple[str, str], tuple[deque[float], float]] = {}
         self._lock = threading.Lock()
         if app is not None:
             app.before_request(self._check_request_limit)
@@ -627,6 +638,15 @@ class InMemoryRateLimiter:
 
         return decorator
 
+    def _prune_expired_buckets(self, now: float) -> None:
+        expired_keys = [
+            key
+            for key, (entries, window_seconds) in self._buckets.items()
+            if not entries or entries[-1] <= now - window_seconds
+        ]
+        for key in expired_keys:
+            del self._buckets[key]
+
     def _check_request_limit(self):
         if not self.enabled:
             return
@@ -637,43 +657,52 @@ class InMemoryRateLimiter:
         if view_func is None or view_func in self._exempt_views:
             return
 
+        # Route-specific @limiter.limit() decorators override default_limits,
+        # matching Flask-Limiter semantics (including exempt_when() overrides).
+        route_rules = self._route_limits.get(view_func)
         active_rules: list[tuple[str, int, float]] = []
-        for idx, (max_hits, window_seconds, exempt_when) in enumerate(
-            self._route_limits.get(view_func, ())
-        ):
-            if callable(exempt_when) and exempt_when():
-                continue
-            active_rules.append((f"route:{endpoint}:{idx}", max_hits, window_seconds))
-        for idx, (max_hits, window_seconds) in enumerate(self._default_limits):
-            active_rules.append((f"default:{idx}", max_hits, window_seconds))
+        if route_rules:
+            for idx, (max_hits, window_seconds, exempt_when) in enumerate(route_rules):
+                if callable(exempt_when) and exempt_when():
+                    continue
+                active_rules.append((f"route:{endpoint}:{idx}", max_hits, window_seconds))
+        else:
+            for idx, (max_hits, window_seconds) in enumerate(self._default_limits):
+                active_rules.append((f"default:{endpoint}:{idx}", max_hits, window_seconds))
 
         if not active_rules:
             return
 
         client_key = self._key_func()
-        now = time.monotonic()
         with self._lock:
-            checked_buckets: list[tuple[tuple[str, str], deque[float]]] = []
+            now = time.monotonic()
+            checked_buckets: list[tuple[tuple[str, str], deque[float], float]] = []
             for scope, max_hits, window_seconds in active_rules:
                 bucket_key = (scope, client_key)
-                bucket = self._buckets.get(bucket_key)
-                if bucket is not None:
+                entry = self._buckets.get(bucket_key)
+                if entry is not None:
+                    bucket, _ = entry
                     cutoff = now - window_seconds
                     while bucket and bucket[0] <= cutoff:
                         bucket.popleft()
                     if len(bucket) >= max_hits:
+                        # Keep actively rate-limited buckets hot in LRU order.
+                        self._buckets.pop(bucket_key)
+                        self._buckets[bucket_key] = (bucket, window_seconds)
                         abort(429)
                 else:
                     bucket = deque()
-                checked_buckets.append((bucket_key, bucket))
+                checked_buckets.append((bucket_key, bucket, window_seconds))
 
-            for bucket_key, bucket in checked_buckets:
-                if bucket_key not in self._buckets:
-                    if len(self._buckets) >= self.MAX_BUCKETS:
-                        oldest_key = next(iter(self._buckets))
-                        del self._buckets[oldest_key]
-                    self._buckets[bucket_key] = bucket
+            for bucket_key, bucket, window_seconds in checked_buckets:
+                if bucket_key in self._buckets:
+                    self._buckets.pop(bucket_key)
+                elif len(self._buckets) >= self._max_buckets:
+                    self._prune_expired_buckets(now)
+                    if len(self._buckets) >= self._max_buckets:
+                        del self._buckets[next(iter(self._buckets))]
                 bucket.append(now)
+                self._buckets[bucket_key] = (bucket, window_seconds)
 
 
 def rate_limit_client_ip():
@@ -702,7 +731,7 @@ limiter: Final = InMemoryRateLimiter(
     rate_limit_client_ip,
     app=app,
     # NOTE: Rate limits are per-instance/pod only.
-    # An instance/pod wide rate limit of requests per hour for all endpoints.
+    # Default per-endpoint hourly rate limit for routes without an explicit @limiter.limit().
     default_limits=(f"{RATE_LIMIT}/hour",),
     enabled=rate_limit_enabled,
 )
