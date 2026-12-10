@@ -2390,14 +2390,76 @@ test_download_safety_and_advanced_ranges() {
     fi
 
     FILE_ID=$(echo "$BODY" | jq -r .file_id)
-    for range_header in "bytes=0-10,20-30" "bytes=10-5" "bytes=invalid-range"; do
-        STATUS_CODE=$(curl -sS -o /dev/null -w "%{http_code}" \
+    for range_header in "bytes=0-10,20-30" "bytes=10-5" "bytes=invalid-range" "bytes=-0" "bytes=-"; do
+        RANGE_ERR_HEADERS=$(curl -sS -D - -o /dev/null -w "\n%{http_code}" \
             -H "Range: $range_header" "$BASE_URL/play/$FILE_ID")
+        STATUS_CODE=$(echo "$RANGE_ERR_HEADERS" | tail -n1)
         if [ "$STATUS_CODE" -ne 416 ]; then
             echo "ERROR: Unsupported range '$range_header' returned HTTP $STATUS_CODE"
             exit 1
         fi
+        if ! echo "$RANGE_ERR_HEADERS" | grep -qi "^Content-Range: bytes \*/"; then
+            echo "ERROR: 416 response for '$range_header' missing RFC Content-Range header"
+            echo "$RANGE_ERR_HEADERS"
+            exit 1
+        fi
+        if ! echo "$RANGE_ERR_HEADERS" | grep -qi "^Access-Control-Allow-Origin: \*"; then
+            echo "ERROR: 416 response for '$range_header' missing /play CORS header"
+            echo "$RANGE_ERR_HEADERS"
+            exit 1
+        fi
     done
+
+    OPTIONS_RESPONSE=$(curl -sS -X OPTIONS -D - -o /dev/null -w "\n%{http_code}" \
+        "$BASE_URL/play/$FILE_ID")
+    OPTIONS_STATUS=$(echo "$OPTIONS_RESPONSE" | tail -n1)
+    if [ "$OPTIONS_STATUS" -ne 204 ]; then
+        echo "ERROR: OPTIONS /play returned HTTP $OPTIONS_STATUS (expected 204)"
+        exit 1
+    fi
+    if ! echo "$OPTIONS_RESPONSE" | grep -qi "^Access-Control-Allow-Origin: \*"; then
+        echo "ERROR: OPTIONS /play missing Access-Control-Allow-Origin"
+        exit 1
+    fi
+    if ! echo "$OPTIONS_RESPONSE" | grep -qi "^Access-Control-Allow-Headers: .*Range"; then
+        echo "ERROR: OPTIONS /play missing Range in Access-Control-Allow-Headers"
+        exit 1
+    fi
+
+    HEAD_RESPONSE=$(curl -sS -I -H "Range: bytes=0-10" -w "\n%{http_code}" \
+        "$BASE_URL/play/$FILE_ID")
+    HEAD_STATUS=$(echo "$HEAD_RESPONSE" | tail -n1)
+    if [ "$HEAD_STATUS" -ne 200 ]; then
+        echo "ERROR: HEAD /play with Range returned HTTP $HEAD_STATUS (expected 200)"
+        exit 1
+    fi
+    if ! echo "$HEAD_RESPONSE" | grep -qi "^Accept-Ranges: bytes"; then
+        echo "ERROR: HEAD /play missing Accept-Ranges: bytes"
+        exit 1
+    fi
+    if ! echo "$HEAD_RESPONSE" | grep -qi "^Access-Control-Allow-Origin: \*"; then
+        echo "ERROR: HEAD /play missing Access-Control-Allow-Origin"
+        exit 1
+    fi
+
+    SUFFIX_FILE="/tmp/uade_suffix_range_test.bin"
+    SUFFIX_STATUS=$(curl -sS -D /tmp/uade_suffix_headers.txt -o "$SUFFIX_FILE" -w "%{http_code}" \
+        -H "Range: bytes=-64" "$BASE_URL/play/$FILE_ID")
+    SUFFIX_BYTES=$(wc -c < "$SUFFIX_FILE" | tr -d ' ')
+    rm -f "$SUFFIX_FILE"
+    if [ "$SUFFIX_STATUS" -ne 206 ] || [ "$SUFFIX_BYTES" -ne 64 ]; then
+        echo "ERROR: Suffix range bytes=-64 returned HTTP $SUFFIX_STATUS with $SUFFIX_BYTES bytes"
+        cat /tmp/uade_suffix_headers.txt
+        rm -f /tmp/uade_suffix_headers.txt
+        exit 1
+    fi
+    if ! grep -qi "^Access-Control-Expose-Headers: .*Content-Range" /tmp/uade_suffix_headers.txt; then
+        echo "ERROR: Suffix range /play response missing Access-Control-Expose-Headers"
+        cat /tmp/uade_suffix_headers.txt
+        rm -f /tmp/uade_suffix_headers.txt
+        exit 1
+    fi
+    rm -f /tmp/uade_suffix_headers.txt
 
     echo "SUCCESS: Download boundaries and advanced range checks passed."
     echo ""

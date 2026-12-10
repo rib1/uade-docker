@@ -106,6 +106,7 @@ UADE123_BIN: Final = "/usr/local/bin/uade123"
 FLAC_BIN: Final = "/usr/bin/flac"
 LHA_BIN: Final = "/usr/bin/lha"
 AUDIO_STREAM_CHUNK_SIZE: Final = 64 * 1024
+MAX_RANGE_CHUNK_BYTES: Final = 20 * 1024 * 1024
 
 # ---------- Regex for validating MD5 hex hashes ----------
 _MD5_HEX_RE = re.compile(r"^[a-f0-9]{32}$")
@@ -835,6 +836,17 @@ def add_security_headers(response):
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
     )
+    if request.endpoint == "play_file":
+        # Deliberate public-media CORS policy for unauthenticated, content-addressed
+        # playback streams (e.g., remote media receivers).
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        response.headers["Access-Control-Expose-Headers"] = (
+            "Content-Length, Content-Range, Accept-Ranges"
+        )
+        if request.method == "OPTIONS":
+            response.headers["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS"
+            response.headers["Access-Control-Allow-Headers"] = "Range"
+            response.headers["Access-Control-Max-Age"] = "86400"
     return response
 
 
@@ -5371,10 +5383,12 @@ def extract_filename_from_url(url):
     return _safe_client_filename(filename)
 
 
-@app.route("/play/<file_id>")
-@limiter.limit("50 per minute")
+@app.route("/play/<file_id>", methods=["GET", "HEAD", "OPTIONS"])
+@limiter.limit("50 per minute", exempt_when=lambda: request.method == "OPTIONS")
 def play_file(file_id):
     """Stream audio file for playback (FLAC or WAV) with range request support."""
+    if request.method == "OPTIONS":
+        return Response("", 204)
     return serve_audio_file(file_id, as_attachment=False)
 
 
@@ -5458,6 +5472,16 @@ def serve_audio_file(file_id, *, as_attachment=False, custom_filename=None):
 
     file_size = file_path.stat().st_size
 
+    if request.method == "HEAD":
+        response = Response("", 200, mimetype=mimetype)
+        response.headers["Content-Length"] = str(file_size)
+        response.headers["Accept-Ranges"] = "bytes"
+        if as_attachment:
+            response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        else:
+            response.headers["Cache-Control"] = "public, max-age=2592000, immutable"
+        return response
+
     # Handle range requests for large downloads (Cloud Run has 32MB response limit)
     range_header = request.headers.get("Range")
     range_info = parse_range_header(range_header, file_size)
@@ -5479,12 +5503,12 @@ def serve_audio_file(file_id, *, as_attachment=False, custom_filename=None):
         return response
     if range_header:
         # Malformed or invalid range
-        return Response("", 416)
-    # For large files without range header, return minimal 206 response to prompt client to
-    # use range requests. This applies to both downloads and streaming to avoid exceeding
-    # Cloud Run's 32MB response limit.
-    # Client-side JavaScript handles downloads via range requests (see app.js)
-    if file_size > 20 * 1024 * 1024:
+        response = Response("", 416)
+        response.headers["Content-Range"] = f"bytes */{file_size}"
+        return response
+    # For large /download requests without a Range header, return the minimal 206 prompt
+    # so client-side JavaScript downloads via range requests (see app.js).
+    if as_attachment and file_size > MAX_RANGE_CHUNK_BYTES:
         response = Response("", 206, mimetype=mimetype)
         # Custom header to indicate only single range requests are supported
         # (for client-side handling)
@@ -5492,12 +5516,14 @@ def serve_audio_file(file_id, *, as_attachment=False, custom_filename=None):
         response.headers["Content-Range"] = f"bytes 0-0/{file_size}"
         response.headers["Content-Length"] = "0"
         response.headers["Accept-Ranges"] = "bytes"
-        if as_attachment:
-            response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
         return response
-    # For small files without range header, stream the entire file
+    # Stream the entire file with 200 OK. For large /play responses (> 20 MiB), omit
+    # Content-Length so WSGI/Gunicorn uses chunked transfer encoding, which is exempt
+    # from Cloud Run's 32 MiB buffered HTTP/1 response limit.
     response = Response(stream_full_file(file_path), mimetype=mimetype)
-    response.headers["Content-Length"] = str(file_size)
+    if file_size <= MAX_RANGE_CHUNK_BYTES:
+        response.headers["Content-Length"] = str(file_size)
     response.headers["Accept-Ranges"] = "bytes"
     if as_attachment:
         response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
@@ -5537,16 +5563,30 @@ def parse_range_header(range_header, file_size):
     Parse and validate a Range header for a file of given size.
 
     Returns (start, end, length) if valid, else None.
-    Only supports single range: bytes=start-end
+    Only supports single range: bytes=start-end, bytes=start-, or bytes=-suffix.
     """
-    if not range_header:
+    if not range_header or file_size <= 0:
         return None
     range_match = re.match(r"^bytes=(\d*)-(\d*)$", range_header.strip())
     if not range_match:
         return None
     start_str, end_str = range_match.groups()
+    if not start_str and not end_str:
+        return None
+    if not start_str:
+        try:
+            suffix_length = int(end_str)
+        except ValueError:
+            return None
+        if suffix_length <= 0:
+            return None
+        # Preserve the actual tail when clamping to MAX_RANGE_CHUNK_BYTES.
+        length = min(suffix_length, file_size, MAX_RANGE_CHUNK_BYTES)
+        start = file_size - length
+        end = file_size - 1
+        return start, end, length
     try:
-        start = int(start_str) if start_str else 0
+        start = int(start_str)
     except ValueError:
         return None
     try:
@@ -5558,9 +5598,9 @@ def parse_range_header(range_header, file_size):
         return None
     if end >= file_size:
         end = file_size - 1
-    # Limit chunk size to 20MB to stay well under Cloud Run's 32MB limit
-    if end - start > 20 * 1024 * 1024:
-        end = start + 20 * 1024 * 1024 - 1
+    # Limit chunk size to 20MiB to stay well under Cloud Run's 32MiB limit
+    if end - start >= MAX_RANGE_CHUNK_BYTES:
+        end = start + MAX_RANGE_CHUNK_BYTES - 1
     length = end - start + 1
     return start, end, length
 

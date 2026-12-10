@@ -768,6 +768,126 @@ else
   fail "archive cache-hit optimization contracts"
 fi
 
+if python3 - <<'PY'
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import server
+
+cap = server.MAX_RANGE_CHUNK_BYTES
+
+# Suffix-byte and forward-range parsing contracts.
+assert server.parse_range_header("bytes=-64", 1000) == (936, 999, 64)
+assert server.parse_range_header("bytes=-2000", 1000) == (0, 999, 1000)
+# Suffix larger than cap must preserve the actual tail of the file.
+large_size = 50 * 1024 * 1024
+suffix_over_cap = 30 * 1024 * 1024
+assert server.parse_range_header(f"bytes=-{suffix_over_cap}", large_size) == (
+    large_size - cap,
+    large_size - 1,
+    cap,
+)
+assert server.parse_range_header("bytes=0-", large_size) == (0, cap - 1, cap)
+assert server.parse_range_header("bytes=-0", 1000) is None
+assert server.parse_range_header("bytes=-", 1000) is None
+assert server.parse_range_header("bytes=0-10", 0) is None
+
+with tempfile.TemporaryDirectory() as tmpdir:
+    converted_dir = Path(tmpdir) / "converted"
+    converted_dir.mkdir(parents=True, exist_ok=True)
+    file_id = "a" * 32
+    payload = bytes(range(256))
+    (converted_dir / f"{file_id}.flac").write_bytes(payload)
+
+    with (
+        patch.object(server, "CONVERTED_DIR", converted_dir),
+        patch.object(server, "fetch_cached_file", side_effect=AssertionError("unexpected cache lookup")),
+    ):
+        client = server.app.test_client()
+
+        # OPTIONS preflight returns 204 with CORS headers and no cache lookup.
+        opt_resp = client.options(f"/play/{file_id}")
+        assert opt_resp.status_code == 204
+        assert opt_resp.data == b""
+        assert opt_resp.headers.get("Access-Control-Allow-Origin") == "*"
+        assert opt_resp.headers.get("Access-Control-Allow-Methods") == "GET, HEAD, OPTIONS"
+        assert opt_resp.headers.get("Access-Control-Allow-Headers") == "Range"
+        assert opt_resp.headers.get("Access-Control-Max-Age") == "86400"
+        assert "Content-Range" in opt_resp.headers.get("Access-Control-Expose-Headers", "")
+
+        # HEAD ignores Range and returns 200 with full Content-Length and empty body.
+        head_resp = client.head(f"/play/{file_id}", headers={"Range": "bytes=0-15"})
+        assert head_resp.status_code == 200
+        assert head_resp.data == b""
+        assert head_resp.headers.get("Content-Length") == str(len(payload))
+        assert head_resp.headers.get("Accept-Ranges") == "bytes"
+        assert head_resp.headers.get("Access-Control-Allow-Origin") == "*"
+
+        # Suffix range returns exact tail bytes and CORS headers.
+        suffix_resp = client.get(f"/play/{file_id}", headers={"Range": "bytes=-16"})
+        assert suffix_resp.status_code == 206
+        assert suffix_resp.data == payload[-16:]
+        assert suffix_resp.headers.get("Content-Range") == f"bytes 240-255/{len(payload)}"
+        assert suffix_resp.headers.get("Access-Control-Allow-Origin") == "*"
+
+        # Invalid range returns 416 with RFC Content-Range and CORS headers.
+        bad_range_resp = client.get(f"/play/{file_id}", headers={"Range": "bytes=-0"})
+        assert bad_range_resp.status_code == 416
+        assert bad_range_resp.headers.get("Content-Range") == f"bytes */{len(payload)}"
+        assert bad_range_resp.headers.get("Access-Control-Allow-Origin") == "*"
+
+        # Large file without Range: /play streams 200 without Content-Length; /download keeps empty 206.
+        with patch.object(server, "MAX_RANGE_CHUNK_BYTES", 128):
+            play_large = client.get(f"/play/{file_id}")
+            assert play_large.status_code == 200
+            assert play_large.data == payload
+            assert "Content-Length" not in play_large.headers
+            assert play_large.headers.get("Accept-Ranges") == "bytes"
+            assert play_large.headers.get("Access-Control-Allow-Origin") == "*"
+
+            dl_large = client.get(f"/download/{file_id}")
+            assert dl_large.status_code == 206
+            assert dl_large.data == b""
+            assert dl_large.headers.get("Content-Length") == "0"
+            assert dl_large.headers.get("Content-Range") == f"bytes 0-0/{len(payload)}"
+            assert "Access-Control-Allow-Origin" not in dl_large.headers
+
+        # Non-/play endpoints must not carry wildcard CORS.
+        health_resp = client.get("/health")
+        assert health_resp.status_code == 200
+        assert "Access-Control-Allow-Origin" not in health_resp.headers
+
+        # Limiter 429 on /play must still carry scoped CORS, and OPTIONS must not consume quota.
+        with patch.object(server.limiter, "enabled", True):
+            orig_rules = server.limiter._route_limits.get(server.play_file)
+            server.limiter._route_limits[server.play_file] = [
+                (1, 60.0, lambda: server.request.method == "OPTIONS"),
+            ]
+            server.limiter._buckets.clear()
+            server.limiter._expiry_heap.clear()
+            try:
+                assert client.options(f"/play/{file_id}").status_code == 204
+                assert client.options(f"/play/{file_id}").status_code == 204
+                assert client.get(f"/play/{file_id}").status_code == 200
+                limited_resp = client.get(f"/play/{file_id}")
+                assert limited_resp.status_code == 429
+                assert limited_resp.headers.get("Access-Control-Allow-Origin") == "*"
+                assert "Content-Range" in limited_resp.headers.get(
+                    "Access-Control-Expose-Headers", ""
+                )
+            finally:
+                if orig_rules is not None:
+                    server.limiter._route_limits[server.play_file] = orig_rules
+                server.limiter._buckets.clear()
+                server.limiter._expiry_heap.clear()
+PY
+then
+  pass "/play suffix range, HEAD, large-file 200, and scoped CORS contracts"
+else
+  fail "/play suffix range, HEAD, large-file 200, and scoped CORS contracts"
+fi
+
 if [ "$failures" -ne 0 ]; then
   echo "Runtime hardening checks failed: $failures" >&2
   exit 1
