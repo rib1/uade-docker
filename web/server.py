@@ -1663,11 +1663,10 @@ def _wait_for_managed_file(file_path, *, timeout_seconds=DUPLICATE_CONVERSION_WA
     """Wait briefly for a managed local file to appear after a concurrent replace/rebuild."""
     deadline = time.monotonic() + timeout_seconds
     file_path = Path(file_path)
-    poll_interval = min(CONVERSION_LOCK_POLL_SECONDS, LOCAL_LOCK_POLL_SECONDS)
     while time.monotonic() < deadline:
         if file_path.exists():
             return True
-        time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+        time.sleep(min(LOCAL_LOCK_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
     return file_path.exists()
 
 
@@ -2952,7 +2951,7 @@ def wait_for_conversion(
     """Wait briefly for an in-flight same-hash conversion to complete."""
     logger.info(f"Conversion for {cache_hash} is in progress, waiting...")
     poll_interval = (
-        min(CONVERSION_LOCK_POLL_SECONDS, LOCAL_LOCK_POLL_SECONDS)
+        LOCAL_LOCK_POLL_SECONDS
         if CONVERSION_LOCKS_ROOT_LOCAL is not None
         else CONVERSION_LOCK_POLL_SECONDS
     )
@@ -4869,9 +4868,8 @@ def download_module(
     except FileExistsError:
         logger.info(f"Download for {sanitized_url(url)} is already in progress, waiting...")
         deadline = time.monotonic() + wait_seconds
-        poll_interval = min(CONVERSION_LOCK_POLL_SECONDS, LOCAL_LOCK_POLL_SECONDS)
         while time.monotonic() < deadline:
-            time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+            time.sleep(min(LOCAL_LOCK_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
             if cached_path.exists():
                 logger.info(
                     f"Cache hit for {cache_label} completed by another thread: "
@@ -5208,10 +5206,7 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
             "User-Agent": f"UADE-Web-Player/{GIT_COMMIT} (https://github.com/rib1/uade-docker)"
         }
 
-        with open_safe_remote_stream(url, headers=headers, timeout=REMOTE_HTTP_TIMEOUT) as (
-            response,
-            final_url,
-        ):
+        with open_safe_remote_stream(url, headers=headers) as (response, final_url):
             response.raise_for_status()
 
             # Check Content-Length header first to avoid unnecessary downloads
@@ -5402,10 +5397,9 @@ def serve_audio_file(file_id, *, as_attachment=False, custom_filename=None):
         return json_response({"error": "Invalid file_id"}, 400)
     # Content-addressed artifacts always use 32-char lowercase hex MD5 hashes;
     # short-circuit non-MD5 IDs before touching disk or remote cache.
-    if not re.fullmatch(r"[0-9a-f]{32}", file_id):
+    safe_file_id = validated_md5_hash(file_id)
+    if safe_file_id is None:
         return json_response({"error": "File not found or forbidden"}, 404)
-    # Sanitize file_id to ensure a safe filename
-    safe_file_id = secure_filename(file_id)
 
     converted_dir_base = CONVERTED_DIR.resolve()
     try:
