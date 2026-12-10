@@ -256,6 +256,38 @@ with (
     assert len(accepted) == 2, accepted
     assert "before cache lookup" in accepted[0], accepted
     assert "before HTTP fetch" in accepted[1], accepted
+
+# Early-exit validation must reject syntax/whitespace/length errors without DNS or HTTP,
+# and non-MD5 file_ids must return 404 without touching remote cache.
+with (
+    patch("socket.getaddrinfo", side_effect=AssertionError("DNS must not run for rejected URLs")),
+    patch("requests.Session.get", side_effect=AssertionError("HTTP must not run for rejected URLs")),
+):
+    for bad_url in (
+        "https://modland.com/pub/modules/space_debris.mod'",
+        "https://modland.com/pub/modules/space_debris.mod>1",
+        "https://modland.com/pub/modules/space_debris.mod;sleep15;",
+        "https://modland.com/pub/../etc/passwd",
+        "https://modland.com/pub/" + ("a" * 2100),
+    ):
+        assert not server.is_safe_url(bad_url, context="early-exit test"), bad_url
+
+    with server.app.app_context():
+        for spaced_url in (
+            "https://modland.com/pub/modules/space_debris.mod / (DBMS_SESSION.SLEEP(15))",
+            "https://modland.com/pub/modules/smpl.turrican and exists (1) --",
+        ):
+            source, err = server.prepare_remote_module_source(spaced_url)
+            assert source is None and err is not None
+            assert err.status_code == 400
+
+with patch.object(
+    server, "fetch_cached_file", side_effect=AssertionError("cache must not be queried for non-MD5 file_id")
+):
+    with server.app.test_client() as client:
+        resp = client.get("/play/not-a-real-file-id")
+        assert resp.status_code == 404
+        assert "File not found or forbidden" in resp.get_data(as_text=True)
 PY
 then
   pass "multiply encoded module URL keeps its outbound path and logs both validation stages"
