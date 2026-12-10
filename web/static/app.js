@@ -334,6 +334,7 @@ function syncUiLockState(uiLocked) {
     button.disabled = uiLocked || !isAvailable;
     button.setAttribute("aria-busy", ariaBusy);
   });
+  syncSubsongButtonsDisabledState();
 
   if (uploadLabel) {
     uploadLabel.classList.toggle("disabled", uiLocked);
@@ -2309,36 +2310,13 @@ async function loadCurrentTrackOnCast(startTime = 0) {
     loadRequest.currentTime = startTime;
   }
   castMediaEndedHandled = false;
-  const expectedSession = session;
-  const expectedSessionGen = castSessionGeneration;
   const expectedLoadGen = ++castLoadGeneration;
-  const expectedLoadId = playbackLoadId;
-  const expectedPlayUrl = currentPlayUrl;
-
-  const isStillCurrent = () =>
-    isCastConnected &&
-    castContext &&
-    castContext.getCurrentSession() === expectedSession &&
-    castSessionGeneration === expectedSessionGen &&
-    castLoadGeneration === expectedLoadGen &&
-    playbackLoadId === expectedLoadId &&
-    currentPlayUrl === expectedPlayUrl;
 
   try {
     await session.loadMedia(loadRequest);
-    if (!isStillCurrent()) {
-      return false;
-    }
-    isCastPlaybackActive = true;
-    updateCastButtonUi();
-    return true;
+    return castLoadGeneration === expectedLoadGen;
   } catch (err) {
     console.error("Cast loadMedia error:", err);
-    if (!isStillCurrent()) {
-      return false;
-    }
-    isCastPlaybackActive = false;
-    updateCastButtonUi();
     return false;
   }
 }
@@ -2399,6 +2377,8 @@ function handleCastApiAvailable(available) {
           if (!stillSameSession) {
             return;
           }
+          isCastPlaybackActive = loaded;
+          updateCastButtonUi();
           if (loaded) {
             audioPlayer.pause();
             showStatus("Connected to Cast device.", "info");
@@ -2686,9 +2666,14 @@ function playFile(
         isCastConnected &&
         castSessionGeneration === sessionGen &&
         castContext.getCurrentSession() === expectedSession;
-      if (loaded && stillSameSession) {
+      if (!stillSameSession) {
+        return;
+      }
+      isCastPlaybackActive = loaded;
+      updateCastButtonUi();
+      if (loaded) {
         audioPlayer.pause();
-      } else if (!loaded && stillSameSession) {
+      } else {
         showStatus("Could not load track on Cast device. Playing locally instead.", "error");
         startLocalPlayback();
       }
