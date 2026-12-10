@@ -37,7 +37,6 @@ from io import BytesIO
 from pathlib import Path
 from typing import Final
 
-import requests
 from flask import (
     Flask,
     Response,
@@ -126,8 +125,33 @@ def get_git_commit():
     return "unknown"
 
 
+UADE_VERSION_FILE: Final = Path("/opt/uade-web/uade-version")
+
+
+def _parse_uade_version(output: str) -> str:
+    """Extract the UADE version number from `uade123 --version` output."""
+    stripped = output.strip()
+    if not stripped:
+        return "unknown"
+    for line in stripped.splitlines():
+        if "uade123" in line.lower():
+            parts = line.split()
+            if len(parts) >= UADE_VERSION_TOKEN_PARTS_MIN:
+                return parts[1]  # e.g., "3.05"
+    return stripped.split()[0]
+
+
 def get_uade_version():
-    """Get UADE version from the uade123 binary"""
+    """Get UADE version from env/baked image metadata, falling back to uade123 --version."""
+    if env_version := os.getenv("UADE_VERSION"):
+        return _parse_uade_version(env_version)
+    try:
+        baked_version = UADE_VERSION_FILE.read_text(encoding="utf-8")
+        parsed = _parse_uade_version(baked_version)
+        if parsed != "unknown":
+            return parsed
+    except OSError:
+        logger.debug("Baked UADE version file unavailable; falling back to uade123 --version")
     try:
         # Trusted fixed binary path and static args.
         result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
@@ -139,14 +163,7 @@ def get_uade_version():
         )
         # Parse version from output like "uade123 3.05"
         if result.returncode == 0:
-            output = result.stdout.strip()
-            # Try to extract version number
-            for line in output.split("\n"):
-                if "uade123" in line.lower():
-                    parts = line.split()
-                    if len(parts) >= UADE_VERSION_TOKEN_PARTS_MIN:
-                        return parts[1]  # e.g., "3.05"
-            return output.split()[0] if output else "unknown"
+            return _parse_uade_version(result.stdout)
         return "unknown"
     except OSError, subprocess.SubprocessError:
         return "unknown"
@@ -4353,7 +4370,7 @@ class ArchiveValidationError(ValueError):
     """Raised when an archive member or archive limit fails validation."""
 
 
-class UnsupportedRemoteContentError(requests.RequestException):
+class UnsupportedRemoteContentError(Exception):
     """Raised when a remote URL returns browser-only content instead of a file."""
 
 
@@ -4375,6 +4392,8 @@ def response_looks_like_browser_verification(response):
 @contextmanager
 def open_safe_remote_stream(url, *, headers, timeout=30):
     """Open a streaming HTTP response while validating each redirect target."""
+    import requests
+
     current_url = ensure_safe_remote_url(url, context="URL before HTTP fetch")
 
     with requests.Session() as session:
@@ -4820,6 +4839,8 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
     Returns:
         tuple: (True, None) on success, or (False, json_response) on failure.
     """
+    import requests
+
     downloaded_size = 0
     max_size = app.config["MAX_DOWNLOAD_SIZE"]
 
