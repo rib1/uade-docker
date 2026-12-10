@@ -340,6 +340,103 @@ else
   fail "cache-access throttle deadline or eviction contract"
 fi
 
+if RATE_LIMIT_DISABLED=1 python3 - <<'PY'
+import tempfile
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+import server
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp_path = Path(tmp)
+    modules_dir = tmp_path / "modules"
+    converted_dir = tmp_path / "converted"
+    cache_dir = tmp_path / "cache"
+    for directory in (modules_dir, converted_dir, cache_dir):
+        directory.mkdir()
+
+    zip_path = modules_dir / "space_debris.zip"
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.write("/fixtures/modules/space_debris.mod", arcname="space_debris.mod")
+
+    lha_header_path = modules_dir / "fake.lha"
+    lha_header_path.write_bytes(b"\x00\x00-lh5-\x00\x00\x00\x00")
+
+    assert server._detect_archive_type(zip_path) == "ZIP"
+    assert server._detect_archive_type(lha_header_path) == "LHA"
+    assert server._detect_archive_type(Path("/fixtures/modules/space_debris.mod")) is None
+
+    with (
+        patch.object(server, "MODULES_DIR", modules_dir),
+        patch.object(server, "CONVERTED_DIR", converted_dir),
+        patch.object(server, "root_cache", str(cache_dir)),
+        patch.object(server, "fs_cache", server.LocalCacheFilesystem()),
+    ):
+        server.ARCHIVE_RESOLUTION_CACHE.clear()
+        with server.app.test_request_context("/convert-url", method="POST"):
+            resp1 = server.process_module_and_respond(zip_path, "space_debris.zip")
+            assert resp1.status_code == 200
+            payload1 = resp1.get_json()
+            assert payload1["success"] is True
+            file_id = payload1["file_id"]
+
+        # Warm convert and probe hits must skip re-extraction completely.
+        with patch.object(server, "extract_zip", side_effect=AssertionError("extract_zip should not run")):
+            with server.app.test_request_context("/convert-url", method="POST"):
+                resp2 = server.process_module_and_respond(zip_path, "space_debris.zip", url_cached=True)
+                assert resp2.status_code == 200
+                assert resp2.get_json()["cached"] is True
+            with server.app.test_request_context("/probe-url", method="POST"):
+                probe_resp = server.process_module_probe_response(zip_path, "space_debris.zip", url_cached=True)
+                assert probe_resp.status_code == 200
+                assert probe_resp.get_json()["playable"] is True
+
+        # Transient FileNotFoundError during fast-path lookup must fall back cleanly to extraction.
+        original_cached_lookup = server._cached_conversion_result
+        lookup_calls = {"count": 0}
+
+        def flaky_cached_lookup(*args, **kwargs):
+            lookup_calls["count"] += 1
+            if lookup_calls["count"] == 1:
+                raise FileNotFoundError("transient cache eviction during fast-path lookup")
+            return original_cached_lookup(*args, **kwargs)
+
+        with (
+            patch.object(server, "_cached_conversion_result", side_effect=flaky_cached_lookup),
+            server.app.test_request_context("/convert-url", method="POST"),
+        ):
+            flaky_resp = server.process_module_and_respond(
+                zip_path, "space_debris.zip", url_cached=True
+            )
+            assert flaky_resp.status_code == 200
+            assert flaky_resp.get_json()["file_id"] == file_id
+
+        # Evicting the cached audio must fall back cleanly to normal extraction and reconversion.
+        (converted_dir / f"{file_id}.flac").unlink(missing_ok=True)
+        (cache_dir / f"{file_id}.flac").unlink(missing_ok=True)
+        with server.app.test_request_context("/convert-url", method="POST"):
+            resp3 = server.process_module_and_respond(zip_path, "space_debris.zip")
+            assert resp3.status_code == 200
+            assert resp3.get_json()["file_id"] == file_id
+
+        # Capacity bound evicts only the oldest entry.
+        server.ARCHIVE_RESOLUTION_CACHE.clear()
+        limit = server.ARCHIVE_RESOLUTION_CACHE_MAX_ENTRIES
+        for i in range(limit):
+            server._record_cached_archive_resolution(f"{i:032x}", f"{i:032x}", f"mod_{i}.mod")
+        server._record_cached_archive_resolution("f" * 32, "e" * 32, "latest.mod")
+        assert len(server.ARCHIVE_RESOLUTION_CACHE) == limit
+        assert f"{0:032x}" not in server.ARCHIVE_RESOLUTION_CACHE
+        assert f"{1:032x}" in server.ARCHIVE_RESOLUTION_CACHE
+        assert ("f" * 32) in server.ARCHIVE_RESOLUTION_CACHE
+PY
+then
+  pass "archive detection and warm cache-hit extraction skip contracts"
+else
+  fail "archive cache-hit optimization contracts"
+fi
+
 if [ "$failures" -ne 0 ]; then
   echo "Runtime hardening checks failed: $failures" >&2
   exit 1
