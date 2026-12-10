@@ -2176,6 +2176,7 @@ let castRemotePlayerController = null;
 let isCastAvailable = false;
 let isCastConnected = false;
 let isCastPlaybackActive = false;
+let activeCastMediaUrl = null;
 let castStateValue = "NO_DEVICES_AVAILABLE";
 let currentPlayUrl = null;
 let currentAudioFormat = "wav";
@@ -2199,7 +2200,7 @@ function syncSubsongButtonsDisabledState() {
     isCastConnected &&
     isCastPlaybackActive &&
     (!castRemotePlayer || !castRemotePlayer.canSeek);
-  document.querySelectorAll(".subsong-btn").forEach((btn) => {
+  document.querySelectorAll(".btn-subsong").forEach((btn) => {
     btn.disabled = isUiLocked || disableForCast;
   });
 }
@@ -2378,6 +2379,7 @@ function handleCastApiAvailable(available) {
             return;
           }
           isCastPlaybackActive = loaded;
+          activeCastMediaUrl = loaded ? getAbsoluteAssetUrl(currentPlayUrl) : null;
           updateCastButtonUi();
           if (loaded) {
             audioPlayer.pause();
@@ -2391,6 +2393,7 @@ function handleCastApiAvailable(available) {
         });
       } else {
         isCastPlaybackActive = false;
+        activeCastMediaUrl = null;
         updateCastButtonUi();
         showStatus("Connected to Cast device.", "info");
       }
@@ -2398,11 +2401,16 @@ function handleCastApiAvailable(available) {
       castSessionGeneration += 1;
       castLoadGeneration += 1;
       const resumeAt = castRemotePlayer ? castRemotePlayer.currentTime || 0 : 0;
+      const wasSameTrack =
+        isCastPlaybackActive &&
+        Boolean(currentPlayUrl) &&
+        activeCastMediaUrl === getAbsoluteAssetUrl(currentPlayUrl);
       isCastConnected = false;
       isCastPlaybackActive = false;
+      activeCastMediaUrl = null;
       updateCastButtonUi();
       showStatus("Disconnected from Cast device.", "info");
-      if (currentPlayUrl && resumeAt > 0 && audioPlayer.readyState >= 1) {
+      if (wasSameTrack && resumeAt > 0 && audioPlayer.readyState >= 1) {
         audioPlayer.currentTime = resumeAt;
       }
     }
@@ -2670,6 +2678,7 @@ function playFile(
         return;
       }
       isCastPlaybackActive = loaded;
+      activeCastMediaUrl = loaded ? getAbsoluteAssetUrl(currentPlayUrl) : null;
       updateCastButtonUi();
       if (loaded) {
         audioPlayer.pause();
@@ -2680,6 +2689,7 @@ function playFile(
     });
   } else {
     isCastPlaybackActive = false;
+    activeCastMediaUrl = null;
     updateCastButtonUi();
     startLocalPlayback();
   }
