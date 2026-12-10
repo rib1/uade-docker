@@ -327,6 +327,64 @@ with (
     assert "before HTTP fetch" in accepted[1], accepted
     assert get.call_args.kwargs.get("timeout") == server.REMOTE_HTTP_TIMEOUT, get.call_args
 
+# Early-exit validation must reject syntax/whitespace/length/literal-semicolon errors without DNS
+# or HTTP, while still allowing percent-encoded semicolons (%3B) in filenames.
+with (
+    patch("socket.getaddrinfo") as mock_dns,
+    patch("requests.Session.get") as mock_http,
+):
+    for bad_url in (
+        "https://modland.com/pub/modules/space_debris.mod'",
+        "https://modland.com/pub/modules/space_debris.mod>1",
+        "https://modland.com/pub/../etc/passwd",
+        "https://modland.com/pub/" + ("a" * 2100),
+    ):
+        assert not server.is_safe_url(bad_url, context="early-exit test"), bad_url
+
+    with server.app.app_context():
+        for rejected_raw in (
+            "https://modland.com/pub/modules/space_debris.mod / (DBMS_SESSION.SLEEP(15))",
+            "https://modland.com/pub/modules/smpl.turrican and exists (1) --",
+            "https://modland.com/pub/modules/space_debris.mod;sleep15;",
+            "https://modland.com/pub/" + ("b" * 2100),
+            "http://[::1",
+            "https://example.com:invalidport/space_debris.mod",
+        ):
+            source, err = server.prepare_remote_module_source(rejected_raw)
+            assert source is None and err is not None
+            assert err.status_code == 400
+            # Malformed sample_url must also return 400 (never 500).
+            source2, err2 = server.prepare_remote_module_source(
+                "https://modland.com/pub/modules/space_debris.mod", rejected_raw
+            )
+            assert source2 is None and err2 is not None
+            assert err2.status_code == 400
+
+    assert mock_dns.call_count == 0, mock_dns.call_count
+    assert mock_http.call_count == 0, mock_http.call_count
+
+# Oversized URLs must be rejected before sanitized_url() processes the whole string.
+with patch.object(server, "sanitized_url", side_effect=AssertionError("sanitized_url must not run")):
+    assert not server.is_safe_url("https://modland.com/pub/" + ("c" * 2100), context="size-guard")
+
+# Percent-encoded semicolons (%3B) in filenames must remain allowed.
+with (
+    TemporaryDirectory() as tmp_dir,
+    patch.object(server, "MODULES_DIR", Path(tmp_dir)),
+    patch("socket.getaddrinfo", return_value=[(None, None, None, "", ("8.8.8.8", 0))]),
+    patch("requests.Session.get", return_value=response),
+):
+    source, err = server.prepare_remote_module_source("https://example.com/Example%3Bmix.mod")
+    assert err is None and source is not None, err
+
+with patch.object(
+    server, "fetch_cached_file", side_effect=AssertionError("cache must not be queried for non-MD5 file_id")
+):
+    with server.app.test_client() as client:
+        resp = client.get("/play/not-a-real-file-id")
+        assert resp.status_code == 404
+        assert "File not found or forbidden" in resp.get_data(as_text=True)
+
 # Request-triggered local cleanup must never block when LOCAL_CLEANUP_LOCK is held
 # (run on a second thread with a bounded join so a blocking regression fails instead of deadlocking),
 # and download_module must return a retryable 409 within the short wait budget.
