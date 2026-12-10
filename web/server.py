@@ -75,6 +75,10 @@ ACTIVE_LOCAL_CLEANUP_PATHS: set[Path] = set()
 ACTIVE_LOCAL_CLEANUP_PATHS_LOCK = threading.Lock()
 FLAC_COMPRESSION_COUNTS: dict[str, int] = {}
 FLAC_COMPRESSION_COUNTS_LOCK = threading.Lock()
+ARCHIVE_RESOLUTION_CACHE: dict[str, tuple[str, str]] = {}
+ARCHIVE_RESOLUTION_LOCK = threading.Lock()
+ARCHIVE_RESOLUTION_CACHE_MAX_ENTRIES: Final = 512
+_UNSET_ARCHIVE_TYPE: Final = object()
 UADE_VERSION_TOKEN_PARTS_MIN: Final = 2
 MEMINFO_LINE_PARTS_EXPECTED: Final = 2
 LHA_HEADER_MIN_BYTES: Final = 7
@@ -810,6 +814,15 @@ DUAL_FILE_MODULES: Final = [
 PLAYABLE_MODULE_EXTENSIONS: Final = MODULE_FILE_EXTENSIONS | {
     entry["pattern_data"] for entry in DUAL_FILE_MODULES
 }
+_DUAL_FILE_SUFFIXES: Final[frozenset[str]] = frozenset(
+    suffix
+    for entry in DUAL_FILE_MODULES
+    for suffix in (entry["pattern_data"], entry["sample_data"])
+)
+_LHA_LISTING_PATTERNS: Final = (
+    re.compile(r"^\s*\S+\s+\d+/\d+\s+(\d+)\s+\S+\s+\S+\s+\d{1,2}\s+\S+\s+(.+)$"),
+    re.compile(r"^\s*\[[^]]+\]\s+(\d+)\s+\d+(?:\.\d+)?%\s+\S+\s+\d{1,2}\s+\d{4}\s+(.+)$"),
+)
 
 # Example modules - keeping it simple with proven working examples
 EXAMPLES: Final = [
@@ -1763,12 +1776,7 @@ def _archive_surrogate_name(member_name, extraction_id):
 
     safe_name = _safe_client_filename(parts[-1])
     folded_name = safe_name.casefold()
-    dual_suffixes = {
-        suffix
-        for entry in DUAL_FILE_MODULES
-        for suffix in (entry["pattern_data"], entry["sample_data"])
-    }
-    for suffix in dual_suffixes:
+    for suffix in _DUAL_FILE_SUFFIXES:
         suffix_marker = f".{suffix}"
         if folded_name.endswith(suffix_marker):
             stem = safe_name[: -len(suffix_marker)]
@@ -1815,29 +1823,41 @@ def find_music_file(extract_dir):
     return max(music_files), len(music_files)
 
 
-def is_lha_file(file_path):
-    """Check if file is an LHA archive by magic bytes"""
+def _detect_archive_type(file_path) -> str | None:
+    """Detect whether a file is an LHA or ZIP archive in a single header read."""
     try:
         with Path(file_path).open("rb") as f:
-            # LHA files have signature at offset 2: '-lh' or '-lz'
             header = f.read(20)
-            if len(header) >= LHA_HEADER_MIN_BYTES:
-                signature = header[2:5]
-                return signature == b"-lh" or signature == b"-lz"
-        return False
+        if len(header) >= LHA_HEADER_MIN_BYTES and header[2:5] in (b"-lh", b"-lz"):
+            return "LHA"
+        if header[:2] == b"PK":
+            return "ZIP"
+        return None
     except OSError, TypeError:
-        return False
+        return None
 
 
-def is_zip_file(file_path):
-    """Check if file is a ZIP archive by magic bytes"""
-    try:
-        with Path(file_path).open("rb") as f:
-            header = f.read(4)
-            # ZIP files start with PK\x03\x04 or PK\x05\x06 or PK\x07\x08
-            return header[:2] == b"PK"
-    except OSError, TypeError:
-        return False
+def _get_cached_archive_resolution(archive_hash: str) -> tuple[str, str] | None:
+    """Return a cached (inner_module_hash, logical_filename) mapping for an archive."""
+    with ARCHIVE_RESOLUTION_LOCK:
+        return ARCHIVE_RESOLUTION_CACHE.get(archive_hash)
+
+
+def _record_cached_archive_resolution(
+    archive_hash: str,
+    inner_module_hash: str,
+    logical_filename: str,
+) -> None:
+    """Cache an archive-to-module mapping in memory, evicting the oldest entry at capacity."""
+    with ARCHIVE_RESOLUTION_LOCK:
+        if (
+            len(ARCHIVE_RESOLUTION_CACHE) >= ARCHIVE_RESOLUTION_CACHE_MAX_ENTRIES
+            and archive_hash not in ARCHIVE_RESOLUTION_CACHE
+        ):
+            oldest_key = next(iter(ARCHIVE_RESOLUTION_CACHE))
+            del ARCHIVE_RESOLUTION_CACHE[oldest_key]
+        ARCHIVE_RESOLUTION_CACHE.pop(archive_hash, None)
+        ARCHIVE_RESOLUTION_CACHE[archive_hash] = (inner_module_hash, logical_filename)
 
 
 def _list_lha_members(lha_path):
@@ -1854,12 +1874,8 @@ def _list_lha_members(lha_path):
         raise ArchiveValidationError("LHA listing failed")
 
     members = {}
-    listing_patterns = (
-        re.compile(r"^\s*\S+\s+\d+/\d+\s+(\d+)\s+\S+\s+\S+\s+\d{1,2}\s+\S+\s+(.+)$"),
-        re.compile(r"^\s*\[[^]]+\]\s+(\d+)\s+\d+(?:\.\d+)?%\s+\S+\s+\d{1,2}\s+\d{4}\s+(.+)$"),
-    )
     for line in result.stdout.splitlines():
-        match = next((pattern.match(line) for pattern in listing_patterns), None)
+        match = next((pattern.match(line) for pattern in _LHA_LISTING_PATTERNS), None)
         if match:
             size = int(match.group(1))
             name = match.group(2).strip()
@@ -3713,11 +3729,41 @@ def process_module_and_respond(
     """
     Shared logic for archive detection, extraction, conversion, metadata, cleanup, and response.
     """
+    validated_path = _validated_managed_path(module_path, MODULES_DIR)
+    archive_type = _detect_archive_type(validated_path)
+    archive_hash = get_file_hash(validated_path) if archive_type is not None else None
+    if archive_hash is not None:
+        cached_archive = _get_cached_archive_resolution(archive_hash)
+        if cached_archive is not None:
+            inner_hash, cached_filename = cached_archive
+            cached_metadata = load_metadata_cache(inner_hash)
+            if cached_metadata:
+                cached_result = _cached_conversion_result(
+                    inner_hash,
+                    player_format=cached_metadata.get("player_format", "Module"),
+                    module_name=cached_metadata.get("module_name"),
+                    module_format=cached_metadata.get("module_format"),
+                    subsongs=cached_metadata.get("subsongs", 1),
+                )
+                if cached_result:
+                    logger.info(
+                        "Skipping %s re-extraction on cache hit: %s -> %s",
+                        archive_type,
+                        archive_hash,
+                        inner_hash,
+                    )
+                    return conversion_success_response(
+                        cached_result,
+                        cached_filename,
+                        url_cached=url_cached,
+                    )
+
     prepared_source, error_response = prepare_module_source(
-        module_path,
+        validated_path,
         filename,
         mode="convert",
         unsupported_content_policy=unsupported_content_policy,
+        archive_type=archive_type,
     )
     if error_response is not None:
         return error_response
@@ -3738,6 +3784,13 @@ def process_module_and_respond(
             if conversion_result.error == INVALID_MODULE_ERROR:
                 return invalid_module_response(policy=unsupported_content_policy)
             return json_response({"error": conversion_result.error}, 500)
+
+        if archive_hash is not None and conversion_result.cache_hash:
+            _record_cached_archive_resolution(
+                archive_hash,
+                conversion_result.cache_hash,
+                filename,
+            )
 
         return conversion_success_response(
             conversion_result,
@@ -3873,32 +3926,39 @@ def archive_processing_error_response(
     return json_response(payload, status_code)
 
 
-def resolve_archive_module(module_path, filename, extract_dir, *, mode):
+def resolve_archive_module(
+    module_path,
+    filename,
+    extract_dir,
+    *,
+    mode,
+    archive_type=_UNSET_ARCHIVE_TYPE,
+):
     """Resolve LHA/ZIP archives to their playable inner module file."""
-    archive_handlers = (
-        ("LHA", is_lha_file, extract_lha),
-        ("ZIP", is_zip_file, extract_zip),
+    extractors = {
+        "LHA": extract_lha,
+        "ZIP": extract_zip,
+    }
+    detected_type = (
+        _detect_archive_type(module_path) if archive_type is _UNSET_ARCHIVE_TYPE else archive_type
     )
+    extractor = extractors.get(detected_type) if isinstance(detected_type, str) else None
+    if extractor is None:
+        return ArchiveResolutionResult(module_path=module_path, filename=filename)
+
     mode_suffix = " during probe" if mode == "probe" else ""
-
-    for archive_label, detector, extractor in archive_handlers:
-        if not detector(module_path):
-            continue
-
-        logger.info(f"Detected {archive_label} archive{mode_suffix}: {_safe_log_name(filename)}")
-        success, error, music_file, client_fault, logical_name = extractor(module_path, extract_dir)
-        if not success:
-            return ArchiveResolutionResult(
-                module_path=module_path,
-                filename=filename,
-                error=error,
-                client_fault=client_fault,
-            )
-        archive_filename = logical_name
-        archive_filename, _, _, _ = get_dual_file_module_filenames(archive_filename)
-        return ArchiveResolutionResult(module_path=music_file, filename=archive_filename)
-
-    return ArchiveResolutionResult(module_path=module_path, filename=filename)
+    logger.info(f"Detected {detected_type} archive{mode_suffix}: {_safe_log_name(filename)}")
+    success, error, music_file, client_fault, logical_name = extractor(module_path, extract_dir)
+    if not success:
+        return ArchiveResolutionResult(
+            module_path=module_path,
+            filename=filename,
+            error=error,
+            client_fault=client_fault,
+        )
+    archive_filename = logical_name
+    archive_filename, _, _, _ = get_dual_file_module_filenames(archive_filename)
+    return ArchiveResolutionResult(module_path=music_file, filename=archive_filename)
 
 
 def prepare_module_source(
@@ -3907,6 +3967,7 @@ def prepare_module_source(
     *,
     mode,
     unsupported_content_policy: UnsupportedContentPolicy = UnsupportedContentPolicy.SERVER_ERROR,
+    archive_type=_UNSET_ARCHIVE_TYPE,
 ):
     """Prepare a module path/name for convert or probe processing."""
     module_path = _validated_managed_path(module_path, MODULES_DIR)
@@ -3926,7 +3987,13 @@ def prepare_module_source(
                 policy=unsupported_content_policy,
             )
 
-        archive_result = resolve_archive_module(module_path, filename, extract_dir, mode=mode)
+        archive_result = resolve_archive_module(
+            module_path,
+            filename,
+            extract_dir,
+            mode=mode,
+            archive_type=archive_type,
+        )
         if archive_result.error:
             module_path.unlink(missing_ok=True)
             return None, archive_processing_error_response(
@@ -4011,11 +4078,37 @@ def process_module_probe_response(
     unsupported_content_policy: UnsupportedContentPolicy = UnsupportedContentPolicy.SERVER_ERROR,
 ):
     """Shared logic for archive handling and metadata-only probe responses."""
+    validated_path = _validated_managed_path(module_path, MODULES_DIR)
+    archive_type = _detect_archive_type(validated_path)
+    archive_hash = get_file_hash(validated_path) if archive_type is not None else None
+    if archive_hash is not None:
+        cached_archive = _get_cached_archive_resolution(archive_hash)
+        if cached_archive is not None:
+            inner_hash, cached_filename = cached_archive
+            cached_metadata = load_metadata_cache(inner_hash)
+            if cached_metadata:
+                logger.info(
+                    "Skipping %s re-extraction on probe cache hit: %s -> %s",
+                    archive_type,
+                    archive_hash,
+                    inner_hash,
+                )
+                return probe_success_response(
+                    filename=cached_filename,
+                    module_name=cached_metadata.get("module_name"),
+                    module_format=cached_metadata.get("module_format"),
+                    player_format=cached_metadata.get("player_format", "Module"),
+                    subsongs=cached_metadata.get("subsongs", 1),
+                    url_cached=url_cached,
+                    sample_file_and_alias=sample_file_and_alias,
+                )
+
     prepared_source, error_response = prepare_module_source(
-        module_path,
+        validated_path,
         filename,
         mode="probe",
         unsupported_content_policy=unsupported_content_policy,
+        archive_type=archive_type,
     )
     if error_response is not None:
         return error_response
@@ -4024,12 +4117,15 @@ def process_module_probe_response(
         module_path = prepared_source.module_path
         filename = prepared_source.filename
 
-        metadata, _cache_hash = detect_cached_module_metadata(
+        metadata, inner_cache_hash = detect_cached_module_metadata(
             module_path, sample_file_and_alias=sample_file_and_alias
         )
 
         if not metadata.success:
             return invalid_module_response(probe=True, policy=unsupported_content_policy)
+
+        if archive_hash is not None and inner_cache_hash:
+            _record_cached_archive_resolution(archive_hash, inner_cache_hash, filename)
 
         return probe_success_response(
             filename=filename,
