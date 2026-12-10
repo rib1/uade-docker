@@ -1419,9 +1419,21 @@ function handleAddCurrentToPlaylist() {
   showStatus(ADDED_TO_QUEUE_STATUS(track.name), "success");
 }
 
+function normalizePastedRemoteUrl(rawValue) {
+  const trimmed = rawValue.trim();
+  if (!trimmed) {
+    return "";
+  }
+  try {
+    return new URL(trimmed).href;
+  } catch {
+    return trimmed;
+  }
+}
+
 async function handleUrlConvert() {
-  const url = urlInput.value.trim();
-  const sampleUrl = sampleUrlInput.value.trim();
+  const url = normalizePastedRemoteUrl(urlInput.value);
+  const sampleUrl = normalizePastedRemoteUrl(sampleUrlInput.value);
 
   if (!url) {
     showStatus("Please enter a URL", "warning");
@@ -1462,8 +1474,8 @@ async function handleUrlConvert() {
 }
 
 async function handleAddUrlToPlaylist() {
-  const url = urlInput.value.trim();
-  const sampleUrl = sampleUrlInput.value.trim();
+  const url = normalizePastedRemoteUrl(urlInput.value);
+  const sampleUrl = normalizePastedRemoteUrl(sampleUrlInput.value);
 
   if (!url) {
     showStatus("Please enter a URL", "warning");

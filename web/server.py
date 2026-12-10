@@ -90,6 +90,7 @@ LHA_GENERIC_LISTING_MIN_FIELDS: Final = 7
 ASCII_PRINTABLE_MIN: Final = 0x20
 ASCII_PRINTABLE_MAX: Final = 0x7E
 SANITIZED_URL_LOG_MAX_LEN: Final = 200
+MAX_REMOTE_URL_LENGTH: Final = 2048
 CACHE_ACCESS_RECORD_SUFFIX: Final = ".cache-access.json"
 ENOENT_ERRNO: Final = 2
 MAX_REMOTE_REDIRECTS: Final = 5
@@ -1482,7 +1483,7 @@ def should_skip_request_cleanup(path):
 
 def log_skipped_local_cleanup(elapsed):
     """Log that request-triggered local cleanup was skipped due to interval gating."""
-    logger.info(
+    logger.debug(
         "Skipping local cleanup; last request-triggered cleanup check ran "
         f"{elapsed:.1f}s ago (interval {CLEANUP_INTERVAL}s)"
     )
@@ -4496,15 +4497,46 @@ def prepare_probed_source_from_payload(data):
     return ResolvedModuleSource(module_path=probed_path, filename=filename), None
 
 
+def _reject_raw_remote_url_reason(raw_url: object) -> str | None:
+    """Validate raw untrusted remote URL shape before any normalization or DNS lookup."""
+    if not isinstance(raw_url, str):
+        return "non-string URL"
+    if len(raw_url) > MAX_REMOTE_URL_LENGTH:
+        return f"oversized URL (length={len(raw_url)}, limit={MAX_REMOTE_URL_LENGTH})"
+    trimmed = raw_url.strip()
+    if any(ch.isspace() for ch in trimmed):
+        return "raw unencoded whitespace"
+    try:
+        parsed_raw = urllib.parse.urlparse(trimmed)
+        raw_host = (parsed_raw.hostname or "").lower()
+        _ = parsed_raw.port
+    except ValueError:
+        return "malformed URL syntax"
+    if parsed_raw.params and not (
+        is_test_features_enabled() and raw_host == "uade-test-http-server"
+    ):
+        return "literal semicolon params segment"
+    return None
+
+
 def is_safe_url(u, *, context):
     """
     Reject private/LAN/loopback/non-HTTP(S) URLs for SSRF defense,
     including IDN/punycode normalization.
     """
-    try:
-        # Prepare a safe, normalized string for logging
-        sanitized_url_for_log = sanitized_url(u)
+    if not isinstance(u, str):
+        logger.info("is_safe_url: rejected non-string URL")
+        return False
+    if len(u) > MAX_REMOTE_URL_LENGTH:
+        logger.info(
+            "is_safe_url: rejected oversized URL (length=%d, limit=%d)",
+            len(u),
+            MAX_REMOTE_URL_LENGTH,
+        )
+        return False
 
+    sanitized_url_for_log = sanitized_url(u)
+    try:
         parsed = urllib.parse.urlparse(u)
         if parsed.scheme not in ("http", "https"):
             logger.info(
@@ -4530,6 +4562,59 @@ def is_safe_url(u, *, context):
                 f"in test mode for URL: {sanitized_url_for_log}"
             )
             return True  # Allow immediately, skipping IP and other checks
+
+        # Run cheap pure-CPU syntax checks before blocking DNS resolution.
+        unquoted_path = urllib.parse.unquote(parsed.path)
+        unquoted_query = urllib.parse.unquote(parsed.query)
+        unquoted_fragment = urllib.parse.unquote(parsed.fragment)
+
+        # Explicitly check for problematic characters that might cause shell injection
+        problematic_chars = (
+            "`",
+            "\n",
+            "\r",
+            ";",
+            "&",
+            "|",
+            "<",
+            ">",
+            "[",
+            "]",
+            "{",
+            "}",
+            "\\",
+        )
+        for char in problematic_chars:
+            if char in unquoted_path or char in unquoted_query or char in unquoted_fragment:
+                logger.info(
+                    f"is_safe_url: rejected URL due to problematic character '{char}' "
+                    f"in path/query/fragment for URL: {sanitized_url_for_log}"
+                )
+                return False
+
+        if (
+            unquoted_path.endswith(("'", '"'))
+            or unquoted_query.endswith(("'", '"'))
+            or unquoted_fragment.endswith(("'", '"'))
+        ):
+            logger.info(
+                "is_safe_url: rejected URL due to dangling quote in path/query/fragment "
+                f"for URL: {sanitized_url_for_log}"
+            )
+            return False
+
+        # Path traversal check in path and query
+        # Normalize backslashes to slashes and check for ".." segments
+        normalized_path = unquoted_path.replace("\\", "/")
+        normalized_query = unquoted_query.replace("\\", "/")
+        if any(seg == ".." for seg in normalized_path.split("/")) or any(
+            seg == ".." for seg in normalized_query.split("/")
+        ):
+            logger.info(
+                f"is_safe_url: rejected URL due to path traversal pattern '..' "
+                f"in path/query for URL: {sanitized_url_for_log}"
+            )
+            return False
 
         # IP resolution (avoid DNS rebinding, etc)
         # Attempt to resolve; fallback to hostname if not an IP.
@@ -4569,60 +4654,6 @@ def is_safe_url(u, *, context):
                 logger.info(f"is_safe_url: rejected IP '{ip}' for URL: {sanitized_url_for_log}")
                 return False
 
-        # Check for shell-sensitive characters in path and query
-        # Unquote path and query before checking
-        unquoted_path = urllib.parse.unquote(parsed.path)
-        unquoted_query = urllib.parse.unquote(parsed.query)
-        unquoted_fragment = urllib.parse.unquote(parsed.fragment)
-
-        # Explicitly check for problematic characters that might cause shell injection
-        problematic_chars = [
-            "`",
-            "\n",
-            "\r",
-            ";",
-            "&",
-            "|",
-            "<",
-            ">",
-            "[",
-            "]",
-            "{",
-            "}",
-            "\\",
-        ]
-        for char in problematic_chars:
-            if char in unquoted_path or char in unquoted_query or char in unquoted_fragment:
-                logger.info(
-                    f"is_safe_url: rejected URL due to problematic character '{char}' "
-                    f"in path/query/fragment for URL: {sanitized_url_for_log}"
-                )
-                return False
-
-        if (
-            unquoted_path.endswith(("'", '"'))
-            or unquoted_query.endswith(("'", '"'))
-            or unquoted_fragment.endswith(("'", '"'))
-        ):
-            logger.info(
-                "is_safe_url: rejected URL due to dangling quote in path/query/fragment "
-                f"for URL: {sanitized_url_for_log}"
-            )
-            return False
-
-        # Path traversal check in path and query
-        # Normalize backslashes to slashes and check for ".." segments
-        normalized_path = unquoted_path.replace("\\", "/")
-        normalized_query = unquoted_query.replace("\\", "/")
-        if any(seg == ".." for seg in normalized_path.split("/")) or any(
-            seg == ".." for seg in normalized_query.split("/")
-        ):
-            logger.info(
-                f"is_safe_url: rejected URL due to path traversal pattern '..' "
-                f"in path/query for URL: {sanitized_url_for_log}"
-            )
-            return False
-
         # All checks passed
         logger.info("is_safe_url: accepted %s: %s", context, sanitized_url_for_log)
         return True
@@ -4633,6 +4664,14 @@ def is_safe_url(u, *, context):
 
 def ensure_safe_remote_url(u, *, context="URL"):
     """Normalize untrusted input and reject any URL that fails SSRF validation."""
+    if isinstance(u, str) and len(u) > MAX_REMOTE_URL_LENGTH:
+        logger.info(
+            "ensure_safe_remote_url: rejected oversized %s (length=%d, limit=%d)",
+            context,
+            len(u),
+            MAX_REMOTE_URL_LENGTH,
+        )
+        raise ValueError(f"Unsafe or disallowed {context.lower()} provided")
     normalized_url = sanitized_url(u, log=False)
     if not normalized_url or not is_safe_url(normalized_url, context=context):
         raise ValueError(f"Unsafe or disallowed {context.lower()} provided")
@@ -4851,6 +4890,13 @@ def ensure_sample_alias(sample_path, sample_alias_path):
 def prepare_remote_module_source(url, sample_url=None):
     """Validate, download, and resolve a remote module source for probe/convert routes."""
     remote_prepare_started_at = time.perf_counter()
+    for label, candidate in (("module URL", url), ("sample URL", sample_url)):
+        if label == "sample URL" and not candidate:
+            continue
+        rejection = _reject_raw_remote_url_reason(candidate)
+        if rejection:
+            logger.info("prepare_remote_module_source: rejected %s due to %s", label, rejection)
+            return None, json_response({"error": "Unsafe or disallowed URL provided"}, 400)
     try:
         url = ensure_safe_remote_url(url, context="module URL before cache lookup")
         if sample_url:
@@ -5314,6 +5360,10 @@ def serve_audio_file(file_id, *, as_attachment=False, custom_filename=None):
     """
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", file_id):
         return json_response({"error": "Invalid file_id"}, 400)
+    # Content-addressed artifacts always use 32-char lowercase hex MD5 hashes;
+    # short-circuit non-MD5 IDs before touching disk or remote cache.
+    if not re.fullmatch(r"[0-9a-f]{32}", file_id):
+        return json_response({"error": "File not found or forbidden"}, 404)
     # Sanitize file_id to ensure a safe filename
     safe_file_id = secure_filename(file_id)
 
