@@ -75,6 +75,9 @@ ACTIVE_LOCAL_CLEANUP_PATHS: set[Path] = set()
 ACTIVE_LOCAL_CLEANUP_PATHS_LOCK = threading.Lock()
 FLAC_COMPRESSION_COUNTS: dict[str, int] = {}
 FLAC_COMPRESSION_COUNTS_LOCK = threading.Lock()
+CACHE_ACCESS_RECENT_UPDATES: dict[str, float] = {}
+CACHE_ACCESS_RECENT_LOCK = threading.Lock()
+CACHE_ACCESS_RECENT_MAX_ENTRIES: Final = 1024
 UADE_VERSION_TOKEN_PARTS_MIN: Final = 2
 MEMINFO_LINE_PARTS_EXPECTED: Final = 2
 LHA_HEADER_MIN_BYTES: Final = 7
@@ -1538,8 +1541,6 @@ def get_remote_path_mtime_ts(remote_path):
 def load_cache_access_record(cache_hash):
     """Load the sidecar access record for a cache entry."""
     access_record_path = get_cache_access_record_path(cache_hash)
-    if not fs_cache.exists(access_record_path):
-        return None
     try:
         with fs_cache.open(access_record_path, "r") as f:
             data = json.load(f)
@@ -1556,6 +1557,27 @@ def load_cache_access_record(cache_hash):
     return None
 
 
+def _record_cache_access_update(cache_hash: str, updated_monotonic: float) -> None:
+    """Record a recent cache-access update in memory to skip redundant remote checks."""
+    with CACHE_ACCESS_RECENT_LOCK:
+        if (
+            len(CACHE_ACCESS_RECENT_UPDATES) >= CACHE_ACCESS_RECENT_MAX_ENTRIES
+            and cache_hash not in CACHE_ACCESS_RECENT_UPDATES
+        ):
+            oldest_hash = min(
+                CACHE_ACCESS_RECENT_UPDATES,
+                key=CACHE_ACCESS_RECENT_UPDATES.__getitem__,
+            )
+            del CACHE_ACCESS_RECENT_UPDATES[oldest_hash]
+        CACHE_ACCESS_RECENT_UPDATES[cache_hash] = updated_monotonic
+
+
+def _clear_cache_access_update(cache_hash: str) -> None:
+    """Drop any cached in-memory access-update timestamp for a hash."""
+    with CACHE_ACCESS_RECENT_LOCK:
+        CACHE_ACCESS_RECENT_UPDATES.pop(cache_hash, None)
+
+
 def get_cache_entry_last_access_ts(cache_hash, remote_path):
     """Return the cache entry access time, preferring the sidecar access record."""
     access_record = load_cache_access_record(cache_hash)
@@ -1568,19 +1590,39 @@ def get_cache_entry_last_access_ts(cache_hash, remote_path):
 
 def update_cache_access_record(cache_hash, *, force=False):
     """Best-effort write of a sidecar access record for remote-cache LRU tracking."""
+    now_monotonic = time.monotonic()
+    if not force and CACHE_ACCESS_UPDATE_INTERVAL_SECONDS > 0:
+        with CACHE_ACCESS_RECENT_LOCK:
+            last_local_update = CACHE_ACCESS_RECENT_UPDATES.get(cache_hash)
+        if (
+            last_local_update is not None
+            and now_monotonic - last_local_update < CACHE_ACCESS_UPDATE_INTERVAL_SECONDS
+        ):
+            return
+
     temp_record_path = None
     try:
         access_record_path = get_cache_access_record_path(cache_hash)
         now = datetime.now(UTC)
-        existing_record = load_cache_access_record(cache_hash)
-        if isinstance(existing_record, dict) and not force:
-            last_accessed_ts = parse_timestamp_to_epoch(existing_record.get("last_accessed_at"))
-            if last_accessed_ts > 0:
-                age_seconds = now.timestamp() - last_accessed_ts
-                if age_seconds < CACHE_ACCESS_UPDATE_INTERVAL_SECONDS:
-                    return
+        if not force:
+            existing_record = load_cache_access_record(cache_hash)
+            if isinstance(existing_record, dict):
+                last_accessed_ts = parse_timestamp_to_epoch(existing_record.get("last_accessed_at"))
+                if last_accessed_ts > 0:
+                    age_seconds = now.timestamp() - last_accessed_ts
+                    if age_seconds < CACHE_ACCESS_UPDATE_INTERVAL_SECONDS:
+                        observed_age = max(0.0, age_seconds)
+                        _record_cache_access_update(cache_hash, now_monotonic - observed_age)
+                        return
 
         payload = json.dumps({"last_accessed_at": now.isoformat()})
+        if isinstance(fs_cache, GoogleCacheFilesystem):
+            # GCS object uploads are atomic on finalization, so direct overwrite avoids extra RPCs.
+            with fs_cache.open(access_record_path, "w") as f:
+                f.write(payload)
+            _record_cache_access_update(cache_hash, now_monotonic)
+            return
+
         temp_record_path = f"{access_record_path}.{new_unique_id()}.tmp"
         with fs_cache.open(temp_record_path, "w") as f:
             f.write(payload)
@@ -1596,6 +1638,7 @@ def update_cache_access_record(cache_hash, *, force=False):
                 if getattr(exc, "errno", None) != ENOENT_ERRNO:
                     raise
         fs_cache.mv(temp_record_path, access_record_path)
+        _record_cache_access_update(cache_hash, now_monotonic)
     except Exception:
         logger.warning(f"Could not update cache access record for {cache_hash}", exc_info=True)
     finally:
@@ -2046,7 +2089,7 @@ def save_to_cache(cache_hash, file, ext):
     update_cache_access_record(cache_hash, force=True)
 
 
-def fetch_cached_file(cache_hash, *, prefer_flac=False):
+def fetch_cached_file(cache_hash, *, prefer_flac=False, load_metadata=True):
     """
     Check if a converted file exists in remote cache (WAV or FLAC).
     If found, copy to local and return local path with metadata.
@@ -2056,42 +2099,38 @@ def fetch_cached_file(cache_hash, *, prefer_flac=False):
                subsong_durations, or (None, None) if not found
     """
     # Fetch one format; playback handles FLAC/WAV fallback.
-    extensions = [".flac"] if prefer_flac else [".wav"]
-
-    for ext in extensions:
-        cache_file_remote = f"{root_cache}/{cache_hash}{ext}"
-        cache_file_local = CONVERTED_DIR / f"{cache_hash}{ext}"
-        temp_file_local = cache_file_local.with_name(
-            f"{cache_file_local.name}.{new_unique_id()}.tmp"
-        )
-        if fs_cache.exists(cache_file_remote):
-            remote_size = fs_cache.size(cache_file_remote)
-            if cache_file_local.exists() and cache_file_local.stat().st_size == remote_size:
-                logger.info(f"Cache hit ({ext[1:].upper()}): {cache_hash} already exists locally")
-                # Touch file to extend its cleanup interval (LRU-aware caching)
-                touch_for_lru(cache_file_local)
-                update_cache_access_record(cache_hash)
-                # Load metadata including subsong durations
-                metadata = load_metadata_cache(cache_hash)
-                return cache_file_local, metadata
-            # Ensure local cache directory exists
-            cache_dir_local = cache_file_local.parent
-            cache_dir_local.mkdir(parents=True, exist_ok=True)
-            # Copy from remote cache to local temp file, then move atomically
-            with (
-                fs_cache.open(cache_file_remote, "rb") as src,
-                Path(temp_file_local).open("wb") as dst,
-            ):
-                shutil.copyfileobj(src, dst, length=1024 * 1024)  # 1MB buffer
-            Path.replace(temp_file_local, cache_file_local)
-            logger.info(f"Cache hit ({ext[1:].upper()}): {cache_hash} from remote cache")
-            # Touch file to extend its cleanup interval (LRU-aware caching)
-            touch_for_lru(cache_file_local)
-            update_cache_access_record(cache_hash)
-            # Load metadata including subsong durations
-            metadata = load_metadata_cache(cache_hash)
-            return cache_file_local, metadata
-    return None, None
+    ext = ".flac" if prefer_flac else ".wav"
+    cache_file_remote = f"{root_cache}/{cache_hash}{ext}"
+    cache_file_local = CONVERTED_DIR / f"{cache_hash}{ext}"
+    temp_file_local = cache_file_local.with_name(f"{cache_file_local.name}.{new_unique_id()}.tmp")
+    try:
+        remote_info = fs_cache.info(cache_file_remote)
+    except FileNotFoundError:
+        return None, None
+    remote_size = int(remote_info.get("size", 0))
+    if cache_file_local.exists() and cache_file_local.stat().st_size == remote_size:
+        logger.info(f"Cache hit ({ext[1:].upper()}): {cache_hash} already exists locally")
+        # Touch file to extend its cleanup interval (LRU-aware caching)
+        touch_for_lru(cache_file_local)
+        update_cache_access_record(cache_hash)
+        metadata = load_metadata_cache(cache_hash) if load_metadata else None
+        return cache_file_local, metadata
+    # Ensure local cache directory exists
+    cache_dir_local = cache_file_local.parent
+    cache_dir_local.mkdir(parents=True, exist_ok=True)
+    # Copy from remote cache to local temp file, then move atomically
+    with (
+        fs_cache.open(cache_file_remote, "rb") as src,
+        Path(temp_file_local).open("wb") as dst,
+    ):
+        shutil.copyfileobj(src, dst, length=1024 * 1024)  # 1MB buffer
+    Path.replace(temp_file_local, cache_file_local)
+    logger.info(f"Cache hit ({ext[1:].upper()}): {cache_hash} from remote cache")
+    # Touch file to extend its cleanup interval (LRU-aware caching)
+    touch_for_lru(cache_file_local)
+    update_cache_access_record(cache_hash)
+    metadata = load_metadata_cache(cache_hash) if load_metadata else None
+    return cache_file_local, metadata
 
 
 def detect_module_metadata(input_path):
@@ -2287,25 +2326,27 @@ def load_metadata_cache(cache_hash):
 
         # Fallback to remote cache if not found locally
         metadata_file_remote = f"{root_cache}/{cache_hash}.json"
-        if fs_cache.exists(metadata_file_remote):
+        try:
             with fs_cache.open(metadata_file_remote, "r") as f:
                 metadata = json.load(f)
-            logger.info(f"Loaded metadata from remote cache: {cache_hash}.json")
-            update_cache_access_record(cache_hash)
+        except FileNotFoundError:
+            return None
+        logger.info(f"Loaded metadata from remote cache: {cache_hash}.json")
+        update_cache_access_record(cache_hash)
 
-            # Save to local disk for future access
-            temp_file_local = metadata_file_local.with_name(
-                f"{metadata_file_local.name}.{new_unique_id()}.tmp"
-            )
-            metadata_json = json.dumps(metadata)
-            with Path(temp_file_local).open("w") as f:
-                f.write(metadata_json)
-            Path.replace(temp_file_local, metadata_file_local)
-            logger.info(f"Cached metadata to local: {cache_hash}.json")
-            # Touch file to extend its cleanup interval (LRU-aware caching)
-            touch_for_lru(metadata_file_local)
+        # Save to local disk for future access
+        temp_file_local = metadata_file_local.with_name(
+            f"{metadata_file_local.name}.{new_unique_id()}.tmp"
+        )
+        metadata_json = json.dumps(metadata)
+        with Path(temp_file_local).open("w") as f:
+            f.write(metadata_json)
+        Path.replace(temp_file_local, metadata_file_local)
+        logger.info(f"Cached metadata to local: {cache_hash}.json")
+        # Touch file to extend its cleanup interval (LRU-aware caching)
+        touch_for_lru(metadata_file_local)
 
-            return metadata
+        return metadata
     except Exception:
         logger.warning("Could not load metadata cache", exc_info=True)
     return None
@@ -2602,13 +2643,19 @@ def _cached_conversion_result(
     module_name,
     module_format,
     subsongs,
+    cached_metadata=None,
 ):
     """Return a cached conversion result when the remote/local cache already has the artifact."""
-    cached_file, metadata = fetch_cached_file(cache_hash, prefer_flac=True)
+    cached_file, metadata = fetch_cached_file(
+        cache_hash,
+        prefer_flac=True,
+        load_metadata=cached_metadata is None,
+    )
     if not (cached_file and cached_file.exists()):
         return None
 
-    duration_list = metadata.get("subsong_durations", []) if metadata else []
+    resolved_metadata = cached_metadata if cached_metadata is not None else metadata
+    duration_list = resolved_metadata.get("subsong_durations", []) if resolved_metadata else []
     return _conversion_success(
         cached_file,
         player_format=player_format,
@@ -2922,6 +2969,7 @@ def process_audio_conversion(
             module_name=metadata.module_name,
             module_format=metadata.module_format,
             subsongs=metadata.subsongs,
+            cached_metadata=cached_metadata,
         )
         if cached_result:
             return cached_result
@@ -3587,6 +3635,7 @@ def test_remove_cache_artifact():
     if fs_cache.exists(remote_path):
         fs_cache.rm_file(remote_path)
         remote_removed = True
+    _clear_cache_access_update(file_id)
 
     return json_response(
         {
@@ -4985,7 +5034,11 @@ def serve_audio_file(file_id, *, as_attachment=False, custom_filename=None):
             candidate_path = CONVERTED_DIR / f"{safe_file_id}{ext}"
             if not candidate_path.exists():
                 # Fetch from cache (we don't need the metadata here)
-                cached_file, _ = fetch_cached_file(safe_file_id, prefer_flac=(ext == ".flac"))
+                cached_file, _ = fetch_cached_file(
+                    safe_file_id,
+                    prefer_flac=(ext == ".flac"),
+                    load_metadata=False,
+                )
                 if cached_file:
                     candidate_path = cached_file
 
