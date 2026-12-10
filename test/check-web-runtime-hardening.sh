@@ -273,6 +273,73 @@ else
   fail "conversion cleanup contracts"
 fi
 
+if CACHE_ACCESS_UPDATE_INTERVAL_SECONDS=300 RATE_LIMIT_DISABLED=1 python3 - <<'PY'
+import json
+import tempfile
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+import server
+
+with tempfile.TemporaryDirectory() as tmp:
+    cache_dir = Path(tmp) / "cache"
+    cache_dir.mkdir()
+    cache_hash = "a" * 32
+    sidecar = cache_dir / f"{cache_hash}{server.CACHE_ACCESS_RECORD_SUFFIX}"
+
+    base_wall = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+    sidecar.write_text(
+        json.dumps({"last_accessed_at": (base_wall - timedelta(seconds=299)).isoformat()}),
+        encoding="utf-8",
+    )
+
+    class FixedDateTime(datetime):
+        current = base_wall
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current if tz is not None else cls.current.replace(tzinfo=None)
+
+    monotonic_now = 1000.0
+    with (
+        patch.object(server, "root_cache", str(cache_dir)),
+        patch.object(server, "fs_cache", server.LocalCacheFilesystem()),
+        patch.object(server, "datetime", FixedDateTime),
+        patch.object(server.time, "monotonic", side_effect=lambda: monotonic_now),
+    ):
+        server.CACHE_ACCESS_RECENT_UPDATES.clear()
+
+        # At age 299s (< 300s), sidecar should not be rewritten and throttle must backdate by 299s.
+        server.update_cache_access_record(cache_hash)
+        record_after_read = json.loads(sidecar.read_text(encoding="utf-8"))
+        assert record_after_read["last_accessed_at"] == (base_wall - timedelta(seconds=299)).isoformat()
+        assert abs(server.CACHE_ACCESS_RECENT_UPDATES[cache_hash] - 701.0) < 1e-6
+
+        # 2s later (age 301s >= 300s), the original deadline has passed so sidecar must refresh.
+        FixedDateTime.current = base_wall + timedelta(seconds=2)
+        monotonic_now = 1002.0
+        server.update_cache_access_record(cache_hash)
+        record_after_expiry = json.loads(sidecar.read_text(encoding="utf-8"))
+        assert record_after_expiry["last_accessed_at"] == (base_wall + timedelta(seconds=2)).isoformat()
+
+        # Filling past CACHE_ACCESS_RECENT_MAX_ENTRIES must evict only the oldest entry.
+        server.CACHE_ACCESS_RECENT_UPDATES.clear()
+        limit = server.CACHE_ACCESS_RECENT_MAX_ENTRIES
+        for i in range(limit):
+            server._record_cache_access_update(f"{i:032x}", float(i + 1))
+        server._record_cache_access_update("f" * 32, float(limit + 1))
+        assert len(server.CACHE_ACCESS_RECENT_UPDATES) == limit
+        assert f"{0:032x}" not in server.CACHE_ACCESS_RECENT_UPDATES
+        assert f"{1:032x}" in server.CACHE_ACCESS_RECENT_UPDATES
+        assert ("f" * 32) in server.CACHE_ACCESS_RECENT_UPDATES
+PY
+then
+  pass "cache-access throttle preserves original refresh deadline and evicts oldest entry"
+else
+  fail "cache-access throttle deadline or eviction contract"
+fi
+
 if RATE_LIMIT_DISABLED=1 python3 - <<'PY'
 import tempfile
 import zipfile
