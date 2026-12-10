@@ -591,9 +591,7 @@ async function fetchConversionResponseWithRetry(
       return { response, data };
     }
 
-    const isDownloadWait = String(data?.error || "")
-      .toLowerCase()
-      .includes("download");
+    const isDownloadWait = data?.phase === "download";
     const activeDelays = isDownloadWait ? downloadRetryDelaysMs : retryDelaysMs;
     const activeAttempt = isDownloadWait ? downloadAttempt : conversionAttempt;
     if (activeAttempt >= activeDelays.length) {
@@ -692,7 +690,6 @@ async function performProbeRequest(
       nonJsonMessage: "Probe returned a non-JSON response",
       processingStatusMessage: "Still downloading, retrying...",
       showProcessingStatus: showErrorStatus,
-      retryDelaysMs: DOWNLOAD_PROCESSING_RETRY_DELAYS_MS,
     });
 
     if (!response.ok) {

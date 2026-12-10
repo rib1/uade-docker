@@ -247,7 +247,7 @@ quota_clock = [0.0]
 @quota_limiter.limit(f"{server.CONVERSION_RATE_LIMIT_PER_MINUTE} per minute")
 def simulated_probe_url():
     if quota_clock[0] + server.DOWNLOAD_LOCK_WAIT_SECONDS < download_complete_at:
-        return server.processing_response("Download in progress.")
+        return server.processing_response("Download in progress.", phase="download")
     return server.json_response({"ok": True, "playable": True, "module_name": "fixture"}, 200)
 
 
@@ -255,7 +255,7 @@ def simulated_probe_url():
 @quota_limiter.limit(f"{server.CONVERSION_RATE_LIMIT_PER_MINUTE} per minute")
 def simulated_convert_url():
     if quota_clock[0] + server.DOWNLOAD_LOCK_WAIT_SECONDS < download_complete_at:
-        return server.processing_response("Download in progress.")
+        return server.processing_response("Download in progress.", phase="download")
     return server.json_response({"success": True, "file_id": "a" * 32}, 200)
 
 
@@ -428,6 +428,9 @@ with TemporaryDirectory() as tmp_dir, server.app.app_context():
     assert elapsed < 1.5, elapsed
     payload = err.get_json()
     assert payload["status"] == "processing" and payload["retryable"] is True
+    assert payload["phase"] == "download", payload
+    conv_payload = server.processing_response().get_json()
+    assert conv_payload["phase"] == "conversion", conv_payload
 PY
 then
   pass "multiply encoded module URL keeps its outbound path and logs both validation stages"
