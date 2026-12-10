@@ -4520,12 +4520,24 @@ def prepare_probed_source_from_payload(data):
     return ResolvedModuleSource(module_path=probed_path, filename=filename), None
 
 
-def _reject_raw_remote_url_reason(raw_url: object) -> str | None:
-    """Validate raw untrusted remote URL shape before any normalization or DNS lookup."""
+def _validated_raw_remote_url_length(raw_url: object, *, context: str) -> str | None:
+    """Return raw_url if it is a string within MAX_REMOTE_URL_LENGTH, else log and return None."""
     if not isinstance(raw_url, str):
-        return "non-string URL"
+        logger.info("%s: rejected non-string URL", context)
+        return None
     if len(raw_url) > MAX_REMOTE_URL_LENGTH:
-        return f"oversized URL (length={len(raw_url)}, limit={MAX_REMOTE_URL_LENGTH})"
+        logger.info(
+            "%s: rejected oversized URL (length=%d, limit=%d)",
+            context,
+            len(raw_url),
+            MAX_REMOTE_URL_LENGTH,
+        )
+        return None
+    return raw_url
+
+
+def _reject_raw_remote_url_reason(raw_url: str) -> str | None:
+    """Validate raw untrusted URL syntax before percent-decoding or DNS lookup."""
     trimmed = raw_url.strip()
     if any(ch.isspace() for ch in trimmed):
         return "raw unencoded whitespace"
@@ -4547,15 +4559,7 @@ def is_safe_url(u, *, context):
     Reject private/LAN/loopback/non-HTTP(S) URLs for SSRF defense,
     including IDN/punycode normalization.
     """
-    if not isinstance(u, str):
-        logger.info("is_safe_url: rejected non-string URL")
-        return False
-    if len(u) > MAX_REMOTE_URL_LENGTH:
-        logger.info(
-            "is_safe_url: rejected oversized URL (length=%d, limit=%d)",
-            len(u),
-            MAX_REMOTE_URL_LENGTH,
-        )
+    if _validated_raw_remote_url_length(u, context="is_safe_url") is None:
         return False
 
     sanitized_url_for_log = sanitized_url(u)
@@ -4685,17 +4689,25 @@ def is_safe_url(u, *, context):
         return False
 
 
+def _validate_raw_remote_url(raw_url: object, *, context: str) -> None:
+    """Reject oversized, non-string, or syntactically invalid raw URLs before DNS/decoding."""
+    validated_raw = _validated_raw_remote_url_length(raw_url, context=context)
+    if validated_raw is None:
+        raise ValueError(f"Unsafe or disallowed {context.lower()} provided")
+    rejection = _reject_raw_remote_url_reason(validated_raw)
+    if rejection:
+        logger.info("%s: rejected URL due to %s", context, rejection)
+        raise ValueError(f"Unsafe or disallowed {context.lower()} provided")
+
+
 def ensure_safe_remote_url(u, *, context="URL"):
     """Normalize untrusted input and reject any URL that fails SSRF validation."""
-    if isinstance(u, str) and len(u) > MAX_REMOTE_URL_LENGTH:
-        logger.info(
-            "ensure_safe_remote_url: rejected oversized %s (length=%d, limit=%d)",
-            context,
-            len(u),
-            MAX_REMOTE_URL_LENGTH,
-        )
+    validated_raw = _validated_raw_remote_url_length(
+        u, context=f"ensure_safe_remote_url ({context})"
+    )
+    if validated_raw is None:
         raise ValueError(f"Unsafe or disallowed {context.lower()} provided")
-    normalized_url = sanitized_url(u, log=False)
+    normalized_url = sanitized_url(validated_raw, log=False)
     if not normalized_url or not is_safe_url(normalized_url, context=context):
         raise ValueError(f"Unsafe or disallowed {context.lower()} provided")
     return normalized_url
@@ -4926,14 +4938,13 @@ def ensure_sample_alias(sample_path, sample_alias_path):
 def prepare_remote_module_source(url, sample_url=None):
     """Validate, download, and resolve a remote module source for probe/convert routes."""
     remote_prepare_started_at = time.perf_counter()
-    for label, candidate in (("module URL", url), ("sample URL", sample_url)):
-        if label == "sample URL" and not candidate:
-            continue
-        rejection = _reject_raw_remote_url_reason(candidate)
-        if rejection:
-            logger.info("prepare_remote_module_source: rejected %s due to %s", label, rejection)
-            return None, json_response({"error": "Unsafe or disallowed URL provided"}, 400)
     try:
+        # Validate raw syntax on both URLs before resolving DNS for either.
+        _validate_raw_remote_url(url, context="prepare_remote_module_source (module URL)")
+        if sample_url:
+            _validate_raw_remote_url(
+                sample_url, context="prepare_remote_module_source (sample URL)"
+            )
         url = ensure_safe_remote_url(url, context="module URL before cache lookup")
         if sample_url:
             sample_url = ensure_safe_remote_url(
