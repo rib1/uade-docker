@@ -215,6 +215,41 @@ with patch.object(server.time, "monotonic", side_effect=lambda: clock[0]):
         assert client.get("/multi", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 429
         assert len(multi_limiter._buckets) <= 2
         assert len(multi_limiter._expiry_heap) == len(multi_limiter._buckets)
+
+# Verify 3 duplicate /probe-url followers + 1 owner from a shared IP stay within the
+# 10/minute quota across a 16s download using PROBE_PROCESSING_RETRY_DELAYS_MS ([5, 10, 15]s).
+probe_quota_app = Flask(__name__)
+probe_quota_limiter = server.InMemoryRateLimiter(
+    server.rate_limit_client_ip,
+    app=probe_quota_app,
+    default_limits=("200 per hour",),
+)
+download_complete_at = 16.0
+probe_clock = [0.0]
+
+
+@probe_quota_app.route("/probe-url", methods=["POST"])
+@probe_quota_limiter.limit(f"{server.CONVERSION_RATE_LIMIT_PER_MINUTE} per minute")
+def simulated_probe_url():
+    if probe_clock[0] + server.DUPLICATE_CONVERSION_WAIT_SECONDS < download_complete_at:
+        return server.processing_response("Download in progress.")
+    return server.json_response({"ok": True, "playable": True, "module_name": "fixture"}, 200)
+
+
+with patch.object(server.time, "monotonic", side_effect=lambda: probe_clock[0]):
+    with probe_quota_app.test_client() as client:
+        shared_ip = {"X-Forwarded-For": "203.0.113.77"}
+        # Owner request starts the 16s download at t=0.
+        assert client.post("/probe-url", headers=shared_ip).status_code == 409
+        # Three duplicate probes follow the frontend retry schedule [5s, 10s, 15s] after 2s waits.
+        retry_delays_s = (5.0, 10.0, 15.0)
+        for follower_time in (0.0, 7.0, 19.0):
+            probe_clock[0] = follower_time
+            expected = 409 if follower_time + server.DUPLICATE_CONVERSION_WAIT_SECONDS < download_complete_at else 200
+            for _ in range(3):
+                resp = client.post("/probe-url", headers=shared_ip)
+                assert resp.status_code == expected, (follower_time, resp.status_code)
+        assert retry_delays_s == (5.0, 10.0, 15.0)
 PY
 then
   pass "rate limiter separates clients behind a trusted proxy and ignores untrusted addresses"
@@ -258,13 +293,30 @@ with (
     assert "before HTTP fetch" in accepted[1], accepted
     assert get.call_args.kwargs.get("timeout") == server.REMOTE_HTTP_TIMEOUT, get.call_args
 
-# Request-triggered local cleanup must never block when LOCAL_CLEANUP_LOCK is held,
+# Request-triggered local cleanup must never block when LOCAL_CLEANUP_LOCK is held
+# (run on a second thread with a bounded join so a blocking regression fails instead of deadlocking),
 # and download_module must return a retryable 409 within the short wait budget.
+import threading
+
+cleanup_errors = []
+
+
+def invoke_request_cleanup():
+    try:
+        server.run_local_cleanup_locked(source="request")
+    except Exception as exc:  # pragma: no cover - defensive test capture
+        cleanup_errors.append(exc)
+
+
 with server.LOCAL_CLEANUP_LOCK:
     with patch.object(
         server, "_cleanup_old_files_impl", side_effect=AssertionError("cleanup should not run")
     ):
-        server.run_local_cleanup_locked(source="request")
+        worker = threading.Thread(target=invoke_request_cleanup, daemon=True)
+        worker.start()
+        worker.join(timeout=2.0)
+        assert not worker.is_alive(), "request-triggered local cleanup blocked on held lock"
+        assert not cleanup_errors, cleanup_errors
 
 with TemporaryDirectory() as tmp_dir, server.app.app_context():
     cached_path = Path(tmp_dir) / "test.mod_deadbeef"

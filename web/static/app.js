@@ -513,6 +513,9 @@ async function handleFileUpload(file) {
 // Same-hash followers should keep retrying long enough to outlast the worst
 // known heavy owner conversion on the current Cloud Run-shaped workload.
 const PROCESSING_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16000, 32000];
+// Probe retries use wider spacing so multiple duplicate probes from a shared IP
+// stay within the 10/minute /probe-url quota while an owner download completes.
+const PROBE_PROCESSING_RETRY_DELAYS_MS = [5000, 10000, 15000];
 
 async function parseJsonResponse(response, fallbackMessage) {
   const contentType = response.headers.get("content-type") || "";
@@ -571,6 +574,7 @@ async function fetchConversionResponseWithRetry(
     nonJsonMessage = "Conversion returned a non-JSON response",
     processingStatusMessage = "Still converting, retrying...",
     showProcessingStatus = true,
+    retryDelaysMs = PROCESSING_RETRY_DELAYS_MS,
   } = {},
 ) {
   let response;
@@ -583,7 +587,7 @@ async function fetchConversionResponseWithRetry(
       response.status !== 409 ||
       data?.status !== "processing" ||
       !data?.retryable ||
-      attempt >= PROCESSING_RETRY_DELAYS_MS.length
+      attempt >= retryDelaysMs.length
     ) {
       return { response, data };
     }
@@ -598,7 +602,7 @@ async function fetchConversionResponseWithRetry(
       );
     }
     await new Promise((resolve) => {
-      window.setTimeout(resolve, PROCESSING_RETRY_DELAYS_MS[attempt]);
+      window.setTimeout(resolve, retryDelaysMs[attempt]);
     });
   }
 }
@@ -677,6 +681,7 @@ async function performProbeRequest(
       nonJsonMessage: "Probe returned a non-JSON response",
       processingStatusMessage: "Still downloading, retrying...",
       showProcessingStatus: showErrorStatus,
+      retryDelaysMs: PROBE_PROCESSING_RETRY_DELAYS_MS,
     });
 
     if (!response.ok) {
