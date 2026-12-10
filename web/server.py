@@ -717,6 +717,10 @@ class InMemoryRateLimiter:
             if needed_slots > 0 and len(self._buckets) + needed_slots > self._max_buckets:
                 target_size = max(self._max_buckets - needed_slots, 0)
                 self._reclaim_expired_buckets(now, target_size)
+                # Recount in case reclamation removed an expired bucket needed by this request.
+                needed_slots = sum(
+                    1 for bucket_key, _, _ in checked_buckets if bucket_key not in self._buckets
+                )
                 # Explicit fail-closed overflow policy: never evict live quotas.
                 if len(self._buckets) + needed_slots > self._max_buckets:
                     abort(429)
