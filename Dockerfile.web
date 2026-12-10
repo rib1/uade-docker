@@ -32,31 +32,27 @@ COPY --from=uade-base /usr/local/lib/ /usr/local/lib/
 # runtime must always execute UADE without privilege elevation.
 RUN chmod u-s /usr/local/bin/uade123
 
-# Refresh the dynamic linker cache after copying the UADE libraries.
+# Refresh the dynamic linker cache, create app dirs/user, and bake UADE version metadata.
 # hadolint ignore=DL3059
-RUN ldconfig
-
-# Create Python virtual environment and install dependencies
-# hadolint ignore=DL3059
-RUN python3 -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
-
-# Create app directory structure and non-root user
-# hadolint ignore=DL3059
-RUN mkdir -p /app /opt/uade-web /tmp/modules /tmp/converted /tmp/cache && \
+RUN ldconfig && \
+    mkdir -p /app /opt/uade-web /tmp/modules /tmp/converted /tmp/cache && \
+    /usr/local/bin/uade123 --version > /opt/uade-web/uade-version && \
     useradd -m -u 1000 -s /bin/bash uade && \
-    chown -R uade:uade /app /opt/uade-web /opt/venv /tmp/modules /tmp/converted /tmp/cache && \
+    chown -R uade:uade /app /opt/uade-web /tmp/modules /tmp/converted /tmp/cache && \
     chmod 2770 /tmp/modules /tmp/converted /tmp/cache
-
 
 # Must copy requirements.txt first to leverage Docker caching
 COPY /web/requirements.txt /app/
 
-# Install Python dependencies
-RUN pip install --no-cache-dir -r /app/requirements.txt
+# Create Python virtual environment, install dependencies, and drop pip from runtime image
+ENV PATH="/opt/venv/bin:$PATH"
+RUN python3 -m venv /opt/venv && \
+    /opt/venv/bin/pip install --no-cache-dir -r /app/requirements.txt && \
+    rm -rf /opt/venv/lib/python*/site-packages/pip* /opt/venv/bin/pip*
 
-# Copy web application
+# Copy web application and precompile bytecode
 COPY web/ /app/
+RUN python3 -m compileall -q /app/server.py
 
 # Build metadata - placed late to avoid busting cache for unchanged layers
 # GIT_COMMIT changes every build; keeping it here means apt-get, pip install,
@@ -94,4 +90,4 @@ HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
 # Use 8 threads to handle a mix of CPU-bound (conversion) and I/O-bound (streaming)
 # requests concurrently. Python's GIL is released during I/O, allowing other threads to run.
 # Since most requests serve cached files (I/O-bound), this configuration enables greater concurrency for simultaneous streams.
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "8", "--timeout", "300", "--graceful-timeout", "300", "--keep-alive", "5", "--worker-class", "gthread", "--access-logfile", "-", "--error-logfile", "-", "server:app", "--worker-tmp-dir", "/dev/shm", "--no-control-socket", "--pid", "/tmp/gunicorn.pid"]
+CMD ["gunicorn", "--preload", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "8", "--timeout", "300", "--graceful-timeout", "300", "--keep-alive", "5", "--worker-class", "gthread", "--access-logfile", "-", "--error-logfile", "-", "server:app", "--worker-tmp-dir", "/dev/shm", "--no-control-socket", "--pid", "/tmp/gunicorn.pid"]
