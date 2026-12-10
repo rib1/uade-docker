@@ -457,6 +457,11 @@ audio::-webkit-media-controls-enclosure {
   min-height: 44px;
 }
 
+.btn-cast-active {
+  border-color: var(--primary-color);
+  color: var(--primary-color);
+}
+
 .btn-small {
   padding: 8px 12px;
   font-size: 0.85rem;
