@@ -1564,7 +1564,11 @@ def _record_cache_access_update(cache_hash: str, updated_monotonic: float) -> No
             len(CACHE_ACCESS_RECENT_UPDATES) >= CACHE_ACCESS_RECENT_MAX_ENTRIES
             and cache_hash not in CACHE_ACCESS_RECENT_UPDATES
         ):
-            CACHE_ACCESS_RECENT_UPDATES.clear()
+            oldest_hash = min(
+                CACHE_ACCESS_RECENT_UPDATES,
+                key=CACHE_ACCESS_RECENT_UPDATES.__getitem__,
+            )
+            del CACHE_ACCESS_RECENT_UPDATES[oldest_hash]
         CACHE_ACCESS_RECENT_UPDATES[cache_hash] = updated_monotonic
 
 
@@ -1607,7 +1611,8 @@ def update_cache_access_record(cache_hash, *, force=False):
                 if last_accessed_ts > 0:
                     age_seconds = now.timestamp() - last_accessed_ts
                     if age_seconds < CACHE_ACCESS_UPDATE_INTERVAL_SECONDS:
-                        _record_cache_access_update(cache_hash, now_monotonic)
+                        observed_age = max(0.0, age_seconds)
+                        _record_cache_access_update(cache_hash, now_monotonic - observed_age)
                         return
 
         payload = json.dumps({"last_accessed_at": now.isoformat()})
