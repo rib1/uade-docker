@@ -325,8 +325,8 @@ This is why `/convert-probed` is documented as a best-effort optimization rather
 
 ## Rate Limiting
 
-UADE Web Player enforces per-endpoint and global rate limits to prevent abuse and ensure fair usage using Flask-Limiter.
+UADE Web Player enforces per-endpoint rate limits to prevent abuse and ensure fair usage using a lightweight Python stdlib in-memory sliding-window limiter.
 
 For the exact current limits (conversions, play endpoints, downloads, etc.), see the **[Rate Limiting section in the Web Player Documentation](WEB-PLAYER.md#rate-limiting)**.
 
-> Rate limits are enforced per instance/pod. For global limits across all instances, a distributed backend (e.g., Redis) is required.
+> Rate limits are enforced in memory per instance/pod and are not shared across instances.

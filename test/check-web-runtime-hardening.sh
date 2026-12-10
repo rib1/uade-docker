@@ -45,15 +45,19 @@ fi
 
 # Keep cloud-client quotas separate and ignore untrusted entries in the header.
 if RATE_LIMIT_DISABLED=0 RATE_LIMIT_TRUSTED_PROXY_HOPS=1 python3 - <<'PY'
-from unittest.mock import patch
+import sys
 
 from flask import Flask
-from flask_limiter import Limiter
 
 import server
 
+assert "flask_limiter" not in sys.modules
+assert "asyncio" not in sys.modules
+
+from unittest.mock import patch
+
 probe = Flask(__name__)
-Limiter(server.rate_limit_client_ip, app=probe, default_limits=["1 per minute"], storage_uri="memory://")
+server.InMemoryRateLimiter(server.rate_limit_client_ip, app=probe, default_limits=["1 per minute"])
 probe.add_url_rule("/", view_func=lambda: "ok")
 
 with probe.test_client() as client:
@@ -80,6 +84,137 @@ with patch.object(server, "RATE_LIMIT_TRUSTED_PROXY_HOPS", 0):
         environ_base={"REMOTE_ADDR": "192.0.2.1"},
     ):
         assert server.rate_limit_client_ip() == "192.0.2.1"
+
+# Verify per-endpoint default scope, route overrides with exempt_when, and bucket eviction.
+scope_app = Flask(__name__)
+scope_limiter = server.InMemoryRateLimiter(
+    server.rate_limit_client_ip,
+    app=scope_app,
+    default_limits=("1 per hour",),
+)
+
+
+@scope_app.route("/a")
+def route_a():
+    return "a"
+
+
+@scope_app.route("/b")
+def route_b():
+    return "b"
+
+
+@scope_app.route("/download")
+@scope_limiter.limit(
+    "2 per minute",
+    exempt_when=lambda: server.request.headers.get("Range") is not None,
+)
+def route_download():
+    return "dl"
+
+
+clock = [10.0]
+with patch.object(server.time, "monotonic", side_effect=lambda: clock[0]):
+    with scope_app.test_client() as client:
+        hdr = {"X-Forwarded-For": "203.0.113.10"}
+        # Default limits are scoped per endpoint, not shared across endpoints.
+        assert client.get("/a", headers=hdr).status_code == 200
+        assert client.get("/a", headers=hdr).status_code == 429
+        assert client.get("/b", headers=hdr).status_code == 200
+        assert client.get("/b", headers=hdr).status_code == 429
+
+        # Explicit @limiter.limit() overrides default_limits, including exempt_when().
+        assert client.get("/download", headers=hdr).status_code == 200
+        assert client.get("/download", headers=hdr).status_code == 200
+        assert client.get("/download", headers=hdr).status_code == 429
+        for _ in range(5):
+            range_hdr = {"X-Forwarded-For": "203.0.113.10", "Range": "bytes=0-1023"}
+            assert client.get("/download", headers=range_hdr).status_code == 200
+
+# Verify bounded expired-bucket reclamation and fail-closed overflow (never evicting live quotas).
+evict_app = Flask(__name__)
+evict_limiter = server.InMemoryRateLimiter(
+    server.rate_limit_client_ip,
+    app=evict_app,
+    default_limits=("2 per minute",),
+    max_buckets=2,
+    max_reclaim_steps=1,
+)
+
+
+@evict_app.route("/item")
+def route_item():
+    return "ok"
+
+
+clock = [10.0]
+with patch.object(server.time, "monotonic", side_effect=lambda: clock[0]):
+    with evict_app.test_client() as client:
+        # Fill both live bucket slots (client 1 at t=10, client 2 at t=11).
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 200
+        clock[0] = 11.0
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.2"}).status_code == 200
+
+        # When all buckets are live, a new client fails closed (429) without evicting live quotas.
+        clock[0] = 12.0
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.3"}).status_code == 429
+
+        # Refresh client 1 at t=20 (extends its expiry to 80.0 and exhausts its 2/min quota).
+        clock[0] = 20.0
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 200
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 429
+
+        # At t=71.5, client 2 (expiry 71.0) is expired while client 1 (expiry 80.0) is still live.
+        # With max_reclaim_steps=1, the first attempt lazily refreshes client 1's heap entry
+        # and fails closed; the next attempt reclaims client 2 in 1 step and allows client 3.
+        clock[0] = 71.5
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.3"}).status_code == 429
+        clock[0] = 71.6
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.3"}).status_code == 200
+        # Client 1 still holds its t=20.0 hit (1/2 used in [11.6, 71.6]), so 1 hit succeeds and the next is 429.
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 200
+        assert client.get("/item", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 429
+        assert len(evict_limiter._buckets) == 2
+        assert len(evict_limiter._expiry_heap) == 2
+
+# Verify multi-rule requests cannot exceed max_buckets when reclamation drops one of their own expired buckets.
+multi_app = Flask(__name__)
+multi_limiter = server.InMemoryRateLimiter(
+    server.rate_limit_client_ip,
+    app=multi_app,
+    default_limits=("5 per minute",),
+    max_buckets=2,
+)
+second_rule_exempt = [True]
+
+
+@multi_app.route("/multi")
+@multi_limiter.limit("5 per minute")
+@multi_limiter.limit("5 per hour", exempt_when=lambda: second_rule_exempt[0])
+def route_multi():
+    return "multi"
+
+
+@multi_app.route("/other")
+def route_other():
+    return "other"
+
+
+clock = [10.0]
+with patch.object(server.time, "monotonic", side_effect=lambda: clock[0]):
+    with multi_app.test_client() as client:
+        # Bucket 1: /multi rule 0 for client 1 (expires at 70.0).
+        assert client.get("/multi", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 200
+        # Bucket 2: /other for client 2 (live until 110.0).
+        clock[0] = 50.0
+        assert client.get("/other", headers={"X-Forwarded-For": "203.0.113.2"}).status_code == 200
+        # At t=80.0, bucket 1 is expired and bucket 2 is live. Enabling rule 1 means /multi needs
+        # 2 slots total after reclamation removes bucket 1; with 1 live bucket remaining, cap=2 must reject.
+        clock[0] = 80.0
+        second_rule_exempt[0] = False
+        assert client.get("/multi", headers={"X-Forwarded-For": "203.0.113.1"}).status_code == 429
+        assert len(multi_limiter._buckets) <= 2
+        assert len(multi_limiter._expiry_heap) == len(multi_limiter._buckets)
 PY
 then
   pass "rate limiter separates clients behind a trusted proxy and ignores untrusted addresses"

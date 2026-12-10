@@ -10,6 +10,7 @@ import errno
 import fnmatch
 import gzip
 import hashlib
+import heapq
 import ipaddress
 import json
 import logging
@@ -28,6 +29,7 @@ import unicodedata
 import urllib.parse
 import uuid
 import zipfile
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -40,14 +42,14 @@ from typing import Final
 from flask import (
     Flask,
     Response,
+    abort,
+    current_app,
     jsonify,
     render_template,
     request,
     send_file,
     send_from_directory,
 )
-from flask_limiter import Limiter
-from flask_limiter.util import get_remote_address
 from werkzeug.exceptions import RequestEntityTooLarge  # type: ignore[import-not-found]
 from werkzeug.utils import secure_filename
 
@@ -589,6 +591,174 @@ if RATE_LIMIT_TRUSTED_PROXY_HOPS < 0:
     raise ValueError("RATE_LIMIT_TRUSTED_PROXY_HOPS must be non-negative")
 
 
+_RATE_LIMIT_SPEC_RE: Final = re.compile(
+    r"^\s*(\d+)\s*(?:/|\s+per\s+)(second|minute|hour|day)s?\s*$",
+    re.IGNORECASE,
+)
+_RATE_LIMIT_UNIT_SECONDS: Final[dict[str, float]] = {
+    "second": 1.0,
+    "minute": 60.0,
+    "hour": 3600.0,
+    "day": 86400.0,
+}
+
+
+def get_remote_address() -> str:
+    """Return the direct peer address from the current Flask request."""
+    return request.remote_addr or "127.0.0.1"
+
+
+def _parse_rate_limit(spec: str) -> tuple[int, float]:
+    """Parse a simple rate-limit string like '10 per minute' or '200/hour'."""
+    match = _RATE_LIMIT_SPEC_RE.match(spec)
+    if match is None:
+        raise ValueError(f"Unsupported rate limit specification: {spec!r}")
+    max_hits = int(match.group(1))
+    window_seconds = _RATE_LIMIT_UNIT_SECONDS[match.group(2).lower()]
+    if max_hits <= 0:
+        raise ValueError(f"Rate limit count must be positive: {spec!r}")
+    return max_hits, window_seconds
+
+
+class InMemoryRateLimiter:
+    """Lightweight thread-safe sliding-window rate limiter using only the Python stdlib."""
+
+    MAX_BUCKETS: Final = 10_000
+    MAX_RECLAIM_STEPS: Final = 64
+
+    def __init__(
+        self,
+        key_func,
+        *,
+        app=None,
+        default_limits=(),
+        enabled=True,
+        max_buckets: int = MAX_BUCKETS,
+        max_reclaim_steps: int = MAX_RECLAIM_STEPS,
+    ):
+        if max_buckets <= 0:
+            raise ValueError("max_buckets must be positive")
+        if max_reclaim_steps <= 0:
+            raise ValueError("max_reclaim_steps must be positive")
+        self._key_func = key_func
+        self.enabled = enabled
+        self._max_buckets = max_buckets
+        self._max_reclaim_steps = max_reclaim_steps
+        self._default_limits = tuple(_parse_rate_limit(spec) for spec in default_limits)
+        self._exempt_views: set[object] = set()
+        self._route_limits: dict[object, list[tuple[int, float, object]]] = {}
+        # Map (scope, client_key) -> (timestamps, expires_at).
+        # _expiry_heap keeps one (expires_at, bucket_key) entry per stored bucket
+        # and lazily refreshes entries whose expiry advanced on later hits.
+        self._buckets: dict[tuple[str, str], tuple[deque[float], float]] = {}
+        self._expiry_heap: list[tuple[float, tuple[str, str]]] = []
+        self._lock = threading.Lock()
+        if app is not None:
+            app.before_request(self._check_request_limit)
+
+    def exempt(self, view_func):
+        """Mark a Flask view function as exempt from all rate limits."""
+        self._exempt_views.add(view_func)
+        return view_func
+
+    def limit(self, limit_value: str, *, exempt_when=None):
+        """Apply a route-specific rate limit to a Flask view function."""
+        max_hits, window_seconds = _parse_rate_limit(limit_value)
+
+        def decorator(view_func):
+            self._route_limits.setdefault(view_func, []).append(
+                (max_hits, window_seconds, exempt_when)
+            )
+            return view_func
+
+        return decorator
+
+    def _reclaim_expired_buckets(self, now: float, target_size: int) -> None:
+        """Reclaim expired buckets in bounded steps without ever evicting live quotas."""
+        steps = 0
+        while (
+            self._expiry_heap
+            and len(self._buckets) > target_size
+            and steps < self._max_reclaim_steps
+            and self._expiry_heap[0][0] <= now
+        ):
+            steps += 1
+            _, key = heapq.heappop(self._expiry_heap)
+            entry = self._buckets.get(key)
+            if entry is None:
+                continue
+            expires_at = entry[1]
+            if expires_at <= now:
+                del self._buckets[key]
+            else:
+                heapq.heappush(self._expiry_heap, (expires_at, key))
+
+    def _check_request_limit(self):
+        if not self.enabled:
+            return
+        endpoint = request.endpoint
+        if not endpoint:
+            return
+        view_func = current_app.view_functions.get(endpoint)
+        if view_func is None or view_func in self._exempt_views:
+            return
+
+        # Route-specific @limiter.limit() decorators override default_limits,
+        # matching Flask-Limiter semantics (including exempt_when() overrides).
+        route_rules = self._route_limits.get(view_func)
+        active_rules: list[tuple[str, int, float]] = []
+        if route_rules:
+            for idx, (max_hits, window_seconds, exempt_when) in enumerate(route_rules):
+                if callable(exempt_when) and exempt_when():
+                    continue
+                active_rules.append((f"route:{endpoint}:{idx}", max_hits, window_seconds))
+        else:
+            for idx, (max_hits, window_seconds) in enumerate(self._default_limits):
+                active_rules.append((f"default:{endpoint}:{idx}", max_hits, window_seconds))
+
+        if not active_rules:
+            return
+
+        client_key = self._key_func()
+        with self._lock:
+            now = time.monotonic()
+            checked_buckets: list[tuple[tuple[str, str], deque[float], float]] = []
+            needed_slots = 0
+            for scope, max_hits, window_seconds in active_rules:
+                bucket_key = (scope, client_key)
+                entry = self._buckets.get(bucket_key)
+                if entry is not None:
+                    bucket = entry[0]
+                    cutoff = now - window_seconds
+                    while bucket and bucket[0] <= cutoff:
+                        bucket.popleft()
+                    if len(bucket) >= max_hits:
+                        abort(429)
+                else:
+                    bucket = deque()
+                    needed_slots += 1
+                checked_buckets.append((bucket_key, bucket, window_seconds))
+
+            if needed_slots > 0 and len(self._buckets) + needed_slots > self._max_buckets:
+                target_size = max(self._max_buckets - needed_slots, 0)
+                self._reclaim_expired_buckets(now, target_size)
+                # Recount in case reclamation removed an expired bucket needed by this request.
+                needed_slots = sum(
+                    1 for bucket_key, _, _ in checked_buckets if bucket_key not in self._buckets
+                )
+                # Explicit fail-closed overflow policy: never evict live quotas.
+                if len(self._buckets) + needed_slots > self._max_buckets:
+                    abort(429)
+
+            for bucket_key, bucket, window_seconds in checked_buckets:
+                is_new = bucket_key not in self._buckets
+                bucket.append(now)
+                expires_at = now + window_seconds
+                self._buckets[bucket_key] = (bucket, expires_at)
+                if is_new:
+                    heapq.heappush(self._expiry_heap, (expires_at, bucket_key))
+
+
 def rate_limit_client_ip():
     """Use the configured proxy's client address for the limiter only."""
     if RATE_LIMIT_TRUSTED_PROXY_HOPS:
@@ -611,13 +781,12 @@ def rate_limit_client_ip():
 
 
 rate_limit_enabled = os.getenv("RATE_LIMIT_DISABLED", "1") != "1"
-limiter: Final = Limiter(
+limiter: Final = InMemoryRateLimiter(
     rate_limit_client_ip,
     app=app,
-    storage_uri="memory://",  # NOTE: Rate limits are per-instance/pod only.
-    # Not global across all instances unless using a distributed backend (e.g. Redis).
-    # An instance/pod wide rate limit of requests per hour for all endpoints
-    default_limits={f"{RATE_LIMIT}/hour"},
+    # NOTE: Rate limits are per-instance/pod only.
+    # Default per-endpoint hourly rate limit for routes without an explicit @limiter.limit().
+    default_limits=(f"{RATE_LIMIT}/hour",),
     enabled=rate_limit_enabled,
 )
 

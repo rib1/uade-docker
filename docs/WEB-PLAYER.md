@@ -459,7 +459,7 @@ CLEANUP_INTERVAL: 3600 # Local file age threshold and request-triggered cleanup 
 CACHE_CLEANUP_INTERVAL: 86400 # Cache entry age threshold (24 hours)
 CACHE_URI: file:///tmp/cache # Remote cache URI (default: file:///tmp/cache)
 CACHE_ACCESS_UPDATE_INTERVAL_SECONDS: 300 # Minimum seconds between cache access sidecar rewrites
-RATE_LIMIT: 200 # Max Requests/hour per IP (all endpoints combined)
+RATE_LIMIT: 200 # Default max requests/hour per IP per endpoint (for routes without an explicit limit)
 RATE_LIMIT_DISABLED: 1 # Disabled by default; set to 0 where enforcement is needed
 RATE_LIMIT_TRUSTED_PROXY_HOPS: 0 # Use the connection IP unless a trusted ingress is configured
 CONVERSION_RATE_LIMIT_PER_MINUTE: 10 # Standard conversion/probe rate for most POST endpoints
@@ -578,19 +578,19 @@ Key protections:
 - File size limits and filename sanitization
 - Subprocess calls without shell injection
 - Image-backed, read-only app filesystem in local Docker Compose by default
-- Per-endpoint and global rate limiting
+- Per-endpoint rate limiting
 
 For CI security automation, DAST workflow, and deployment-level security notes, see [`CODE-QUALITY.md`](CODE-QUALITY.md) and [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 ## Rate Limiting
 
-UADE Web Player uses per-endpoint and global rate limits to prevent abuse and ensure fair usage:
+UADE Web Player uses an in-memory per-endpoint sliding-window rate limiter to prevent abuse and ensure fair usage:
 
 - **Conversion endpoints** (`/upload`, `/convert-probed`, `/convert-url`, `/probe-url`): 10 requests per minute per IP
 - **Queue probe endpoint** (`/probe-upload`): 40 requests per minute per IP
 - **Play endpoint** (`/play`): 50 requests per minute per IP
-- **Download endpoint** (`/download`): 6 requests per minute per IP
-- **Global limit**: 200 requests per hour per IP (all endpoints combined)
+- **Download endpoint** (`/download`): 6 requests per minute per IP (Range requests are exempt)
+- **Default per-endpoint limit**: 200 requests per hour per IP for non-exempt routes without an explicit `@limiter.limit(...)` decorator (explicit route limits override the default)
 
 At startup, when rate limiting is enabled, the server logs a warning if `PROBE_UPLOAD_RATE_LIMIT_PER_MINUTE` is less than double `QUEUE_DROP_FILE_LIMIT`, because repeated queue drops can otherwise hit the probe rate limiter within a minute.
 
@@ -599,7 +599,7 @@ Local deployments default to `RATE_LIMIT_DISABLED=1`, which also disables the br
 `RATE_LIMIT_TRUSTED_PROXY_HOPS` selects an entry from the right of `X-Forwarded-For` for the rate-limit key. The direct Cloud Run deployment uses `1` for the rightmost entry. With a value of `0`, or if the selected address is missing or invalid, the limiter uses the connection IP. Verify the header chain before configuring another ingress, such as a load balancer or AWS function endpoint.
 
 > **Note:**
-> Rate limits are enforced per instance/pod. In multi-instance/cloud deployments, limits are not global unless a distributed backend (e.g., Redis) is configured for Flask-Limiter.
+> Rate limits are enforced in memory per instance/pod with bounded bucket storage (`10,000` live buckets per process). Expired buckets are reclaimed in bounded steps without evicting active quotas; if all buckets are simultaneously live, new client keys fail closed with HTTP `429` until a bucket expires. In multi-instance/cloud deployments, quotas are not shared across instances.
 
 You can adjust limits via the `RATE_LIMIT` and `RATE_LIMIT_DISABLED` environment variables and endpoint decorators in `server.py`.
 
