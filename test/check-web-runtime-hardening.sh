@@ -277,10 +277,18 @@ with (
             "https://modland.com/pub/modules/smpl.turrican and exists (1) --",
             "https://modland.com/pub/modules/space_debris.mod;sleep15;",
             "https://modland.com/pub/" + ("b" * 2100),
+            "http://[::1",
+            "https://example.com:invalidport/space_debris.mod",
         ):
             source, err = server.prepare_remote_module_source(rejected_raw)
             assert source is None and err is not None
             assert err.status_code == 400
+            # Malformed sample_url must also return 400 (never 500).
+            source2, err2 = server.prepare_remote_module_source(
+                "https://modland.com/pub/modules/space_debris.mod", rejected_raw
+            )
+            assert source2 is None and err2 is not None
+            assert err2.status_code == 400
 
     assert mock_dns.call_count == 0, mock_dns.call_count
     assert mock_http.call_count == 0, mock_http.call_count

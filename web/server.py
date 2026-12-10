@@ -4506,8 +4506,12 @@ def _reject_raw_remote_url_reason(raw_url: object) -> str | None:
     trimmed = raw_url.strip()
     if any(ch.isspace() for ch in trimmed):
         return "raw unencoded whitespace"
-    parsed_raw = urllib.parse.urlparse(trimmed)
-    raw_host = (parsed_raw.hostname or "").lower()
+    try:
+        parsed_raw = urllib.parse.urlparse(trimmed)
+        raw_host = (parsed_raw.hostname or "").lower()
+        _ = parsed_raw.port
+    except ValueError:
+        return "malformed URL syntax"
     if parsed_raw.params and not (
         is_test_features_enabled() and raw_host == "uade-test-http-server"
     ):
