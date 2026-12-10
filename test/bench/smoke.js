@@ -122,7 +122,7 @@ export default function (data) {
 
     if (requestDef.name === "index") {
       checks["index rendered version footer without loading placeholder"] = (res) =>
-        !res.body.includes("Loading version...");
+        res.body.includes("id=\"version-info\"") && !res.body.includes("Loading version...");
     }
 
     if (requestDef.expectImmutable) {

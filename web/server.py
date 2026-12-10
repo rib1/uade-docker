@@ -42,7 +42,7 @@ from flask import (
     Flask,
     Response,
     jsonify,
-    render_template_string,
+    render_template,
     request,
     send_file,
     send_from_directory,
@@ -58,7 +58,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-app = Flask(__name__, static_folder="static")
+app = Flask(__name__, static_folder="static", template_folder="static")
 STATIC_DIRECTORY: Final = Path(app.root_path) / "static"
 STYLESHEET: Final = STATIC_DIRECTORY / "style.css"
 PLAYER_SCRIPT: Final = STATIC_DIRECTORY / "app.js"
@@ -3230,9 +3230,8 @@ def _render_index(
     script_version: str,
     config_version: str,
 ) -> bytes:
-    template = (STATIC_DIRECTORY / "index.html").read_text(encoding="utf-8")
     rendered = bytes(
-        render_template_string(template, examples=EXAMPLES, version_parts=_version_info_parts()),
+        render_template("index.html", examples=EXAMPLES, version_parts=_version_info_parts()),
         "utf-8",
     )
     return (
