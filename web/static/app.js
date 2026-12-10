@@ -40,6 +40,13 @@ const downloadBtn = document.getElementById("download-btn");
 const shareBtn = document.getElementById("share-btn");
 const addCurrentToPlaylistBtn = document.getElementById("add-current-to-playlist-btn");
 const castBtn = document.getElementById("cast-btn");
+const castPlayerControls = document.getElementById("cast-player-controls");
+const castDeviceLabel = document.getElementById("cast-device-label");
+const castTimeDisplay = document.getElementById("cast-time-display");
+const castPlayPauseBtn = document.getElementById("cast-play-pause-btn");
+const castSeekSlider = document.getElementById("cast-seek-slider");
+const castMuteBtn = document.getElementById("cast-mute-btn");
+const castVolumeSlider = document.getElementById("cast-volume-slider");
 const examplesGrid = document.getElementById("examples-grid");
 const statusContainer = document.getElementById("status-container");
 const playlistLauncher = document.getElementById("playlist-launcher");
@@ -2160,16 +2167,75 @@ function handlePlaylistEnded() {
 }
 
 // Chromecast (Google Cast Web Sender SDK) state
+const CAST_SENDER_SDK_URL =
+  "https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1";
 let castContext = null;
 let castRemotePlayer = null;
 let castRemotePlayerController = null;
 let isCastAvailable = false;
 let isCastConnected = false;
+let isCastPlaybackActive = false;
 let castStateValue = "NO_DEVICES_AVAILABLE";
 let currentPlayUrl = null;
 let currentAudioFormat = "wav";
 let currentTrackArtist = "Amiga Module";
 let castMediaEndedHandled = false;
+let isCastSeeking = false;
+let castSdkLoadStarted = false;
+
+function syncCastPlayerControlsUi() {
+  const showCastControls = isCastConnected && isCastPlaybackActive;
+  if (audioPlayer) {
+    audioPlayer.hidden = showCastControls;
+  }
+  if (!castPlayerControls) {
+    return;
+  }
+  castPlayerControls.hidden = !showCastControls;
+  if (!showCastControls) {
+    return;
+  }
+
+  const session = castContext ? castContext.getCurrentSession() : null;
+  const device = session && typeof session.getCastDevice === "function"
+    ? session.getCastDevice()
+    : null;
+  if (castDeviceLabel) {
+    castDeviceLabel.textContent =
+      device && device.friendlyName ? `Casting to ${device.friendlyName}` : "Casting audio";
+  }
+
+  const currentSec = castRemotePlayer ? Math.floor(castRemotePlayer.currentTime || 0) : 0;
+  const durationSec = castRemotePlayer ? Math.floor(castRemotePlayer.duration || 0) : 0;
+  if (castTimeDisplay) {
+    castTimeDisplay.textContent = `${formatTime(currentSec)} / ${formatTime(durationSec)}`;
+  }
+
+  if (castSeekSlider && !isCastSeeking) {
+    castSeekSlider.max = durationSec > 0 ? String(durationSec) : "100";
+    castSeekSlider.value = durationSec > 0 ? String(Math.min(currentSec, durationSec)) : "0";
+    castSeekSlider.disabled = !castRemotePlayer || !castRemotePlayer.canSeek || durationSec <= 0;
+  }
+
+  if (castPlayPauseBtn) {
+    const isPaused = Boolean(castRemotePlayer && castRemotePlayer.isPaused);
+    castPlayPauseBtn.textContent = isPaused ? "▶ Play" : "⏸ Pause";
+    castPlayPauseBtn.disabled = !castRemotePlayer || !castRemotePlayer.canPause;
+  }
+
+  if (castMuteBtn) {
+    const isMuted = Boolean(castRemotePlayer && castRemotePlayer.isMuted);
+    castMuteBtn.textContent = isMuted ? "🔇" : "🔊";
+    castMuteBtn.setAttribute("aria-pressed", isMuted ? "true" : "false");
+    castMuteBtn.disabled = !castRemotePlayer || !castRemotePlayer.canControlVolume;
+  }
+
+  if (castVolumeSlider && castRemotePlayer) {
+    const volumePct = Math.round((castRemotePlayer.volumeLevel || 0) * 100);
+    castVolumeSlider.value = String(volumePct);
+    castVolumeSlider.disabled = !castRemotePlayer.canControlVolume;
+  }
+}
 
 function updateCastButtonUi() {
   if (!castBtn) {
@@ -2186,6 +2252,7 @@ function updateCastButtonUi() {
     castBtn.textContent = "📺 Cast";
   }
   castBtn.disabled = isUiLocked || (!currentPlayUrl && !isCastConnected);
+  syncCastPlayerControlsUi();
 }
 
 function getAbsoluteAssetUrl(relativeOrAbsoluteUrl) {
@@ -2194,11 +2261,11 @@ function getAbsoluteAssetUrl(relativeOrAbsoluteUrl) {
 
 async function loadCurrentTrackOnCast(startTime = 0) {
   if (!isCastConnected || !castContext || !currentPlayUrl) {
-    return;
+    return false;
   }
   const session = castContext.getCurrentSession();
   if (!session || !window.chrome || !window.chrome.cast || !window.chrome.cast.media) {
-    return;
+    return false;
   }
   const mediaNamespace = window.chrome.cast.media;
   const mediaUrl = getAbsoluteAssetUrl(currentPlayUrl);
@@ -2224,9 +2291,14 @@ async function loadCurrentTrackOnCast(startTime = 0) {
 
   try {
     await session.loadMedia(loadRequest);
+    isCastPlaybackActive = true;
+    updateCastButtonUi();
+    return true;
   } catch (err) {
     console.error("Cast loadMedia error:", err);
-    showStatus("Could not start playback on the Cast device.", "error");
+    isCastPlaybackActive = false;
+    updateCastButtonUi();
+    return false;
   }
 }
 
@@ -2270,16 +2342,29 @@ function handleCastApiAvailable(available) {
       event.sessionState === framework.SessionState.SESSION_RESUMED
     ) {
       isCastConnected = true;
-      updateCastButtonUi();
-      showStatus("Connected to Cast device.", "info");
       if (currentPlayUrl) {
         const resumeAt = audioPlayer.currentTime || 0;
-        audioPlayer.pause();
-        loadCurrentTrackOnCast(resumeAt);
+        // Preserve local playback until the receiver accepts the track.
+        loadCurrentTrackOnCast(resumeAt).then((loaded) => {
+          if (loaded) {
+            audioPlayer.pause();
+            showStatus("Connected to Cast device.", "info");
+          } else {
+            showStatus(
+              "Could not start playback on the Cast device. Continuing local playback.",
+              "error",
+            );
+          }
+        });
+      } else {
+        isCastPlaybackActive = false;
+        updateCastButtonUi();
+        showStatus("Connected to Cast device.", "info");
       }
     } else if (event.sessionState === framework.SessionState.SESSION_ENDED) {
       const resumeAt = castRemotePlayer ? castRemotePlayer.currentTime || 0 : 0;
       isCastConnected = false;
+      isCastPlaybackActive = false;
       updateCastButtonUi();
       showStatus("Disconnected from Cast device.", "info");
       if (currentPlayUrl && resumeAt > 0 && audioPlayer.readyState >= 1) {
@@ -2293,9 +2378,23 @@ function handleCastApiAvailable(available) {
     () => {
       if (isCastConnected && castRemotePlayer) {
         updateCurrentSubsongIndex(castRemotePlayer.currentTime || 0);
+        syncCastPlayerControlsUi();
       }
     },
   );
+
+  [
+    framework.RemotePlayerEventType.DURATION_CHANGED,
+    framework.RemotePlayerEventType.IS_PAUSED_CHANGED,
+    framework.RemotePlayerEventType.IS_MUTED_CHANGED,
+    framework.RemotePlayerEventType.VOLUME_LEVEL_CHANGED,
+  ].forEach((eventType) => {
+    castRemotePlayerController.addEventListener(eventType, () => {
+      if (isCastConnected) {
+        syncCastPlayerControlsUi();
+      }
+    });
+  });
 
   castRemotePlayerController.addEventListener(
     framework.RemotePlayerEventType.PLAYER_STATE_CHANGED,
@@ -2303,6 +2402,7 @@ function handleCastApiAvailable(available) {
       if (!isCastConnected || !castContext) {
         return;
       }
+      syncCastPlayerControlsUi();
       const session = castContext.getCurrentSession();
       const mediaSession = session ? session.getMediaSession() : null;
       const idleReason = mediaSession ? mediaSession.idleReason : null;
@@ -2323,11 +2423,26 @@ function handleCastApiAvailable(available) {
 
 window.__onGCastApiAvailable = handleCastApiAvailable;
 
+function loadCastSenderSdkAsync() {
+  if (castSdkLoadStarted) {
+    return;
+  }
+  castSdkLoadStarted = true;
+  const script = document.createElement("script");
+  script.src = CAST_SENDER_SDK_URL;
+  script.async = true;
+  script.onerror = () => {
+    console.warn("Google Cast Web Sender SDK failed to load.");
+  };
+  document.head.appendChild(script);
+}
+
 function setupCastButton() {
   if (!castBtn) {
     return;
   }
   updateCastButtonUi();
+  loadCastSenderSdkAsync();
   castBtn.addEventListener("click", async () => {
     if (!castContext) {
       return;
@@ -2341,6 +2456,53 @@ function setupCastButton() {
       }
     }
   });
+
+  if (castPlayPauseBtn) {
+    castPlayPauseBtn.addEventListener("click", () => {
+      if (isCastConnected && castRemotePlayerController) {
+        castRemotePlayerController.playOrPause();
+      }
+    });
+  }
+
+  if (castSeekSlider) {
+    castSeekSlider.addEventListener("pointerdown", () => {
+      isCastSeeking = true;
+    });
+    castSeekSlider.addEventListener("input", () => {
+      if (castTimeDisplay && castRemotePlayer) {
+        const targetSec = Number(castSeekSlider.value) || 0;
+        const durationSec = Math.floor(castRemotePlayer.duration || 0);
+        castTimeDisplay.textContent = `${formatTime(targetSec)} / ${formatTime(durationSec)}`;
+      }
+    });
+    castSeekSlider.addEventListener("change", () => {
+      isCastSeeking = false;
+      if (isCastConnected && castRemotePlayer && castRemotePlayerController) {
+        const targetSec = Number(castSeekSlider.value) || 0;
+        castRemotePlayer.currentTime = targetSec;
+        castRemotePlayerController.seek();
+        updateCurrentSubsongIndex(targetSec);
+      }
+    });
+  }
+
+  if (castMuteBtn) {
+    castMuteBtn.addEventListener("click", () => {
+      if (isCastConnected && castRemotePlayerController) {
+        castRemotePlayerController.muteOrUnmute();
+      }
+    });
+  }
+
+  if (castVolumeSlider) {
+    castVolumeSlider.addEventListener("input", () => {
+      if (isCastConnected && castRemotePlayer && castRemotePlayerController) {
+        castRemotePlayer.volumeLevel = Number(castVolumeSlider.value) / 100;
+        castRemotePlayerController.setVolumeLevel();
+      }
+    });
+  }
 }
 
 // Play File
@@ -2434,10 +2596,7 @@ function playFile(
     showStatus("Audio cannot be played. You may have hit the rate limit or the file is invalid.", "error");
   };
 
-  if (isCastConnected && castContext && castContext.getCurrentSession()) {
-    audioPlayer.pause();
-    loadCurrentTrackOnCast(0);
-  } else {
+  const startLocalPlayback = () => {
     audioPlayer.play().then(() => {
       // On successful autoplay, set focus to audio player for keyboard control
       audioPlayer.focus();
@@ -2457,6 +2616,25 @@ function playFile(
         syncUiLockState(false);
       }
     });
+  };
+
+  if (isCastConnected && castContext && castContext.getCurrentSession()) {
+    const loadId = playbackLoadId;
+    loadCurrentTrackOnCast(0).then((loaded) => {
+      if (playbackLoadId !== loadId) {
+        return;
+      }
+      if (loaded) {
+        audioPlayer.pause();
+      } else {
+        showStatus("Could not load track on Cast device. Playing locally instead.", "error");
+        startLocalPlayback();
+      }
+    });
+  } else {
+    isCastPlaybackActive = false;
+    updateCastButtonUi();
+    startLocalPlayback();
   }
 
   // Update media session for lock screen
@@ -2548,17 +2726,34 @@ function updateMediaSessionNavigationHandlers() {
     (hasSubtunes && currentSubsongIndex < currentSubsongDurations.length - 1));
 
   navigator.mediaSession.setActionHandler("play", () => {
+    if (isCastConnected && isCastPlaybackActive && castRemotePlayer && castRemotePlayerController) {
+      if (castRemotePlayer.isPaused) {
+        castRemotePlayerController.playOrPause();
+      }
+      return;
+    }
     audioPlayer.play().catch(err => console.error("Playback error:", err));
   });
-  navigator.mediaSession.setActionHandler("pause", () => audioPlayer.pause());
+  navigator.mediaSession.setActionHandler("pause", () => {
+    if (isCastConnected && isCastPlaybackActive && castRemotePlayer && castRemotePlayerController) {
+      if (!castRemotePlayer.isPaused) {
+        castRemotePlayerController.playOrPause();
+      }
+      return;
+    }
+    audioPlayer.pause();
+  });
   navigator.mediaSession.setActionHandler("previoustrack", canPrevious ? () => {
     if (isUiLocked) {
       return;
     }
-    updateCurrentSubsongIndex();
+    const activeTime = isCastConnected && isCastPlaybackActive && castRemotePlayer
+      ? castRemotePlayer.currentTime || 0
+      : audioPlayer.currentTime;
+    updateCurrentSubsongIndex(activeTime);
     const start = currentSubsongDurations.slice(0, currentSubsongIndex)
       .reduce((sum, duration) => sum + duration, 0);
-    if (audioPlayer.currentTime - start > 3 ||
+    if (activeTime - start > 3 ||
         (currentSubsongIndex === 0 && !canPlayPreviousPlaylistTrack())) {
       jumpToSubsong(start);
     } else if (currentSubsongIndex > 0) {
@@ -2639,7 +2834,13 @@ function updateSubsongNavigation() {
 }
 
 function jumpToSubsong(startTime) {
-  if (isCastConnected && castRemotePlayer && castRemotePlayerController && castRemotePlayer.canSeek) {
+  if (
+    isCastConnected &&
+    isCastPlaybackActive &&
+    castRemotePlayer &&
+    castRemotePlayerController &&
+    castRemotePlayer.canSeek
+  ) {
     castRemotePlayer.currentTime = startTime;
     castRemotePlayerController.seek();
     updateCurrentSubsongIndex(startTime);

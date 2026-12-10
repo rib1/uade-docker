@@ -11,7 +11,6 @@
   <link rel="stylesheet" href="/static/style.css">
   <script defer src="/client-config.js"></script>
   <script defer src="/static/app.js"></script>
-  <script defer src="https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1"></script>
 </head>
 
 <body>
@@ -135,6 +134,22 @@
           <div id="player-content" hidden>
             <div id="player-container">
               <audio id="audio-player" controls></audio>
+              <div id="cast-player-controls" class="cast-player-controls" hidden>
+                <div class="cast-player-header">
+                  <span id="cast-device-label" class="cast-device-label">Casting audio</span>
+                  <span id="cast-time-display" class="cast-time-display">0:00 / 0:00</span>
+                </div>
+                <div class="cast-player-row">
+                  <button type="button" id="cast-play-pause-btn" class="btn btn-secondary btn-small" aria-label="Play or pause Cast playback">
+                    ⏸ Pause
+                  </button>
+                  <input type="range" id="cast-seek-slider" class="cast-seek-slider" min="0" max="100" step="1" value="0" aria-label="Seek Cast playback position">
+                  <button type="button" id="cast-mute-btn" class="btn btn-secondary btn-small" aria-label="Mute or unmute Cast audio" aria-pressed="false">
+                    🔊
+                  </button>
+                  <input type="range" id="cast-volume-slider" class="cast-volume-slider" min="0" max="100" step="1" value="100" aria-label="Cast volume">
+                </div>
+              </div>
             </div>
             <div class="player-controls">
               <button type="button" id="download-btn" class="btn btn-secondary">
