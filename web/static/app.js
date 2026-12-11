@@ -2641,12 +2641,20 @@ function playFile(
   };
 
   const startLocalPlayback = () => {
+    const loadId = playbackLoadId;
+    const isCurrentLocalPlayback = () => playbackLoadId === loadId && !isCastPlaybackActive;
     audioPlayer.play().then(() => {
       // On successful autoplay, set focus to audio player for keyboard control
-      audioPlayer.focus();
+      if (isCurrentLocalPlayback()) {
+        audioPlayer.focus();
+      }
     }).catch((err) => {
+      if ((err && err.name === "AbortError") || !isCurrentLocalPlayback()) {
+        // Benign interruption from pause(), Cast handoff, or switching tracks.
+        return;
+      }
       // Gracefully handle autoplay rejection on mobile
-      if (err.name === "NotAllowedError") {
+      if (err && err.name === "NotAllowedError") {
         showStatus("Autoplay blocked. Tap the play icon to start.", "info");
         syncUiLockState(false);
         if (autoplayOverlay) {
@@ -2789,7 +2797,11 @@ function updateMediaSessionNavigationHandlers() {
       }
       return;
     }
-    audioPlayer.play().catch(err => console.error("Playback error:", err));
+    audioPlayer.play().catch((err) => {
+      if (err && err.name !== "AbortError") {
+        console.error("Playback error:", err);
+      }
+    });
   });
   navigator.mediaSession.setActionHandler("pause", () => {
     if (isCastConnected && isCastPlaybackActive && castRemotePlayer && castRemotePlayerController) {
@@ -2902,8 +2914,10 @@ function jumpToSubsong(startTime) {
     audioPlayer.currentTime = startTime;
     updateCurrentSubsongIndex();
     if (audioPlayer.paused) {
-      audioPlayer.play().catch(err => {
-        console.error("Playback error:", err);
+      audioPlayer.play().catch((err) => {
+        if (err && err.name !== "AbortError") {
+          console.error("Playback error:", err);
+        }
       });
     }
   }
@@ -3126,10 +3140,18 @@ function createAutoplayOverlay() {
 
   overlay.addEventListener("click", () => {
     const audioPlayer = document.getElementById("audio-player");
+    const loadId = playbackLoadId;
+    const isCurrentLocalPlayback = () => playbackLoadId === loadId && !isCastPlaybackActive;
     audioPlayer.play().then(() => {
+      if (!isCurrentLocalPlayback()) {
+        return;
+      }
       syncUiLockState(false);
       audioPlayer.focus(); // Set focus after user-initiated play
-    }).catch(err => {
+    }).catch((err) => {
+      if ((err && err.name === "AbortError") || !isCurrentLocalPlayback()) {
+        return;
+      }
       console.error("Playback error:", err);
       showStatus("An error occurred during playback. Check console for details.", "error");
       syncUiLockState(false);
