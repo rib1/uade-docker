@@ -1165,6 +1165,36 @@ def log_request_user_agent(prefix="User-Agent"):
     logger.info(f"{prefix}: {sanitized_user_agent}")
 
 
+LOG_PLAY_ORIGIN: Final = os.getenv("LOG_PLAY_ORIGIN", "0") == "1"
+
+
+def log_play_cors_telemetry():
+    """Opt-in sanitized Origin/method/Range/UA logging for /play CORS debugging."""
+    if not LOG_PLAY_ORIGIN:
+        return
+    origin = request.headers.get("Origin")
+    user_agent = request.headers.get("User-Agent", "")
+    if (
+        origin is None
+        and request.method != "OPTIONS"
+        and "CrKey" not in user_agent
+        and "Chromecast" not in user_agent
+    ):
+        return
+    safe_origin = (
+        origin.replace("\r", "").replace("\n", "")[:200] if origin is not None else "<none>"
+    )
+    safe_ua = user_agent.replace("\r", "").replace("\n", "")[:200]
+    has_range = request.headers.get("Range") is not None
+    logger.info(
+        "Play CORS telemetry: method=%s origin=%s has_range=%s ua=%s",
+        request.method,
+        safe_origin,
+        has_range,
+        safe_ua,
+    )
+
+
 def is_test_features_enabled():
     """Return whether test-only features are enabled for this process."""
     return os.getenv("UADE_TEST_MODE") == "1"
@@ -5395,6 +5425,7 @@ def extract_filename_from_url(url):
 @limiter.limit("50 per minute", exempt_when=lambda: request.method == "OPTIONS")
 def play_file(file_id):
     """Stream audio file for playback (FLAC or WAV) with range request support."""
+    log_play_cors_telemetry()
     if request.method == "OPTIONS":
         return Response("", 204)
     return serve_audio_file(file_id, as_attachment=False)
