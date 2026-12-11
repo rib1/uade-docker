@@ -2641,12 +2641,19 @@ function playFile(
   };
 
   const startLocalPlayback = () => {
+    const loadId = playbackLoadId;
     audioPlayer.play().then(() => {
       // On successful autoplay, set focus to audio player for keyboard control
-      audioPlayer.focus();
+      if (playbackLoadId === loadId && !isCastPlaybackActive) {
+        audioPlayer.focus();
+      }
     }).catch((err) => {
+      if (err && err.name === "AbortError") {
+        // Benign interruption from pause(), Cast handoff, or switching tracks.
+        return;
+      }
       // Gracefully handle autoplay rejection on mobile
-      if (err.name === "NotAllowedError") {
+      if (err && err.name === "NotAllowedError") {
         showStatus("Autoplay blocked. Tap the play icon to start.", "info");
         syncUiLockState(false);
         if (autoplayOverlay) {
@@ -2789,7 +2796,11 @@ function updateMediaSessionNavigationHandlers() {
       }
       return;
     }
-    audioPlayer.play().catch(err => console.error("Playback error:", err));
+    audioPlayer.play().catch((err) => {
+      if (err && err.name !== "AbortError") {
+        console.error("Playback error:", err);
+      }
+    });
   });
   navigator.mediaSession.setActionHandler("pause", () => {
     if (isCastConnected && isCastPlaybackActive && castRemotePlayer && castRemotePlayerController) {
@@ -2902,8 +2913,10 @@ function jumpToSubsong(startTime) {
     audioPlayer.currentTime = startTime;
     updateCurrentSubsongIndex();
     if (audioPlayer.paused) {
-      audioPlayer.play().catch(err => {
-        console.error("Playback error:", err);
+      audioPlayer.play().catch((err) => {
+        if (err && err.name !== "AbortError") {
+          console.error("Playback error:", err);
+        }
       });
     }
   }
@@ -3129,7 +3142,10 @@ function createAutoplayOverlay() {
     audioPlayer.play().then(() => {
       syncUiLockState(false);
       audioPlayer.focus(); // Set focus after user-initiated play
-    }).catch(err => {
+    }).catch((err) => {
+      if (err && err.name === "AbortError") {
+        return;
+      }
       console.error("Playback error:", err);
       showStatus("An error occurred during playback. Check console for details.", "error");
       syncUiLockState(false);
