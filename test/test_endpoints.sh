@@ -2387,7 +2387,7 @@ test_download_safety_and_advanced_ranges() {
     done
 
     HTTP_CODE_BODY=$(_perform_convert_url_call \
-        "https://modland.com/pub/modules/Protracker/Captain/space_debris.mod" "")
+        "$LOCAL_TEST_SERVER_URL/fixtures/modules/space_debris.mod" "")
     HTTP_CODE=$(echo "$HTTP_CODE_BODY" | head -n1)
     BODY=$(echo "$HTTP_CODE_BODY" | tail -n1)
     if [ "$HTTP_CODE" -ne 200 ]; then
@@ -3207,14 +3207,14 @@ test_queue_probe_uses_status_instead_of_queue_button_label
 # they need a precise starting condition.
 test_local_cleanup_preserves_recent_child_in_old_directory
 test_cleanup_status_and_timestamp_transitions
-test_cache_hit_url "Server-side cache hit for convert-url" "https://modland.com/pub/modules/Protracker/Lizardking/l.k%27s%20doskpop.mod"
-test_url_cache_logic "URL download cache" "https://modland.com/pub/modules/Protracker/Lizardking/l.k%27s%20doskpop.mod"
+test_cache_hit_url "Server-side cache hit for convert-url" "$LOCAL_TEST_SERVER_URL/fixtures/modules/space_debris.mod?case=cache-hit"
+test_url_cache_logic "URL download cache" "$LOCAL_TEST_SERVER_URL/fixtures/modules/space_debris.mod"
 test_url_cache_normalizes_cache_busters "URL cache ignores known cache-buster params" "$LOCAL_TEST_SERVER_URL/fixtures/modules/space_debris.mod"
-test_remote_cache_access_record_refresh "Sidecar access record refresh" "https://modland.com/pub/modules/Protracker/Captain/space_debris.mod"
-test_no_orphaned_cache_access_temp_files_under_parallel_hits "No orphaned sidecar temp files" "https://modland.com/pub/modules/Protracker/Captain/space_debris.mod"
-test_convert_url_uses_canonical_flac "Canonical FLAC conversion has no WAV sibling" "https://modland.com/pub/modules/Protracker/4-Mat/agony-beginning.mod"
-test_play_endpoint_serves_existing_flac "Play endpoint serves existing FLAC" "https://modland.com/pub/modules/Protracker/Captain/space_debris.mod"
-test_local_cleanup_preserves_refreshed_flac "Local cleanup preserves refreshed canonical FLAC" "https://modland.com/pub/modules/Protracker/Captain/beyond%20music.mod"
+test_remote_cache_access_record_refresh "Sidecar access record refresh" "$LOCAL_TEST_SERVER_URL/fixtures/modules/space_debris.mod"
+test_no_orphaned_cache_access_temp_files_under_parallel_hits "No orphaned sidecar temp files" "$LOCAL_TEST_SERVER_URL/fixtures/modules/space_debris.mod"
+test_convert_url_uses_canonical_flac "Canonical FLAC conversion has no WAV sibling" "$LOCAL_TEST_SERVER_URL/fixtures/modules/stormlord.ahx?case=canonical-flac"
+test_play_endpoint_serves_existing_flac "Play endpoint serves existing FLAC" "$LOCAL_TEST_SERVER_URL/fixtures/modules/space_debris.mod"
+test_local_cleanup_preserves_refreshed_flac "Local cleanup preserves refreshed canonical FLAC" "$LOCAL_TEST_SERVER_URL/fixtures/modules/stormlord.ahx?case=cleanup-refreshed-flac"
 
 _create_stale_conversion_lock() {
     LOCAL_CACHE_HASH=$1
