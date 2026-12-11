@@ -88,6 +88,8 @@ if [ ! -s "${MODULES_DIR}/gutenberg.txt" ]; then
 fi
 download_fixture "${MODULES_DIR}/mdat.turrican_2_level_0-intro" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/mdat.turrican%202%20level%200-intro"
 download_fixture "${MODULES_DIR}/smpl.turrican_2_level_0-intro" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/smpl.turrican%202%20level%200-intro"
+download_fixture "${MODULES_DIR}/mdat.apidya_level_1" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/mdat.apidya%20%28level%201%29"
+download_fixture "${MODULES_DIR}/smpl.apidya_level_1" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/smpl.apidya%20%28level%201%29"
 download_fixture "${MODULES_DIR}/cannon_fodder_intro.sng" "https://modland.com/pub/modules/Richard%20Joseph/Richard%20Joseph/cannon%20fodder%20(intro).sng"
 download_fixture "${MODULES_DIR}/cannon_fodder_intro.ins" "https://modland.com/pub/modules/Richard%20Joseph/Richard%20Joseph/cannon%20fodder%20(intro).ins"
 

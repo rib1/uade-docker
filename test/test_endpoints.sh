@@ -3393,7 +3393,7 @@ test_probe_unsupported "Probe unsupported remote file" "$LOCAL_TEST_SERVER_URL/f
 test_url "Protracker module" "https://modland.com/pub/modules/Protracker/Captain/space_debris.mod"
 test_url "AHX module" "https://modland.com/pub/modules/AHX/Pink/stormlord.ahx"
 test_url "TFMX module" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/mdat.turrican%202%20level%200-intro" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/smpl.turrican%202%20level%200-intro"
-test_url "TFMX module (Apidya)" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/mdat.apidya%20%28level%201%29" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/smpl.apidya%20%28level%201%29"
+test_url "TFMX module (Apidya)" "$LOCAL_TEST_SERVER_URL/fixtures/modules/mdat.apidya_level_1" "$LOCAL_TEST_SERVER_URL/fixtures/modules/smpl.apidya_level_1"
 test_url "LHA archive" "$AMINET_LHA_ARCHIVE_URL"
 test_url "Custom: LED Storm Modland direct module" "$LED_STORM_MODLAND_URL"
 test_url "Project-X module" "$PROJECT_X_THESMOPHORIA_URL"
