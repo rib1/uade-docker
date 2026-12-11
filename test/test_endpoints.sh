@@ -1711,8 +1711,16 @@ test_cache_hit_url() {
     TEST_NAME=$1
     URL=$2
     SAMPLE_URL=$3
+    LOCAL_FIXTURE_PATH=${4:-}
 
     echo "--- Testing Cache Hit: $TEST_NAME ---"
+
+    if [ -n "$LOCAL_FIXTURE_PATH" ] && [ -f "$LOCAL_FIXTURE_PATH" ]; then
+        FIXTURE_HASH=$(md5sum "$LOCAL_FIXTURE_PATH" | awk '{print $1}')
+        _remove_cache_artifact "$FIXTURE_HASH" ".flac"
+        _remove_cache_artifact "$FIXTURE_HASH" ".wav"
+        _remove_cache_artifact "$FIXTURE_HASH" ".json"
+    fi
 
     HTTP_CODE_BODY=$(_perform_convert_url_call "$URL" "$SAMPLE_URL")
     HTTP_CODE=$(echo "$HTTP_CODE_BODY" | head -n1)
@@ -1724,17 +1732,28 @@ test_cache_hit_url() {
         echo "Response body: $RESPONSE1"
         exit 1
     fi
-    echo "SUCCESS: First request completed."
+    CACHED_STATUS_1=$(echo "$RESPONSE1" | jq -r .cached)
+    if [ "$CACHED_STATUS_1" != "false" ]; then
+        echo "ERROR: First request indicated cached=$CACHED_STATUS_1 (expected false) for test '$TEST_NAME'"
+        echo "Response body: $RESPONSE1"
+        exit 1
+    fi
+    echo "SUCCESS: First request converted cleanly (cached: false)."
 
     # Second call (should hit cache)
     HTTP_CODE_BODY=$(_perform_convert_url_call "$URL" "$SAMPLE_URL")
     HTTP_CODE=$(echo "$HTTP_CODE_BODY" | head -n1)
     RESPONSE2=$(echo "$HTTP_CODE_BODY" | tail -n1)
+    if [ "$HTTP_CODE" -ne 200 ]; then
+        echo "ERROR: Second request convert-url call failed with HTTP $HTTP_CODE for test '$TEST_NAME'"
+        echo "Response body: $RESPONSE2"
+        exit 1
+    fi
 
     CACHED_STATUS=$(echo "$RESPONSE2" | jq -r .cached)
 
     if [ "$CACHED_STATUS" == "true" ]; then
-        echo "SUCCESS: Second request indicated cache hit."
+        echo "SUCCESS: Second request indicated cache hit (cached: true)."
         echo "Response body: $RESPONSE2"
     else
         echo "ERROR: Second request did NOT indicate cache hit for test '$TEST_NAME'"
@@ -2387,7 +2406,7 @@ test_download_safety_and_advanced_ranges() {
     done
 
     HTTP_CODE_BODY=$(_perform_convert_url_call \
-        "https://modland.com/pub/modules/Protracker/Captain/space_debris.mod" "")
+        "$LOCAL_TEST_SERVER_URL/fixtures/modules/space_debris.mod" "")
     HTTP_CODE=$(echo "$HTTP_CODE_BODY" | head -n1)
     BODY=$(echo "$HTTP_CODE_BODY" | tail -n1)
     if [ "$HTTP_CODE" -ne 200 ]; then
@@ -3207,14 +3226,14 @@ test_queue_probe_uses_status_instead_of_queue_button_label
 # they need a precise starting condition.
 test_local_cleanup_preserves_recent_child_in_old_directory
 test_cleanup_status_and_timestamp_transitions
-test_cache_hit_url "Server-side cache hit for convert-url" "https://modland.com/pub/modules/Protracker/Lizardking/l.k%27s%20doskpop.mod"
-test_url_cache_logic "URL download cache" "https://modland.com/pub/modules/Protracker/Lizardking/l.k%27s%20doskpop.mod"
+test_cache_hit_url "Server-side cache hit for convert-url" "$LOCAL_TEST_SERVER_URL/fixtures/modules/stormlord.ahx?case=cache-hit" "" "fixtures/modules/stormlord.ahx"
+test_url_cache_logic "URL download cache" "$LOCAL_TEST_SERVER_URL/fixtures/modules/space_debris.mod"
 test_url_cache_normalizes_cache_busters "URL cache ignores known cache-buster params" "$LOCAL_TEST_SERVER_URL/fixtures/modules/space_debris.mod"
-test_remote_cache_access_record_refresh "Sidecar access record refresh" "https://modland.com/pub/modules/Protracker/Captain/space_debris.mod"
-test_no_orphaned_cache_access_temp_files_under_parallel_hits "No orphaned sidecar temp files" "https://modland.com/pub/modules/Protracker/Captain/space_debris.mod"
-test_convert_url_uses_canonical_flac "Canonical FLAC conversion has no WAV sibling" "https://modland.com/pub/modules/Protracker/4-Mat/agony-beginning.mod"
-test_play_endpoint_serves_existing_flac "Play endpoint serves existing FLAC" "https://modland.com/pub/modules/Protracker/Captain/space_debris.mod"
-test_local_cleanup_preserves_refreshed_flac "Local cleanup preserves refreshed canonical FLAC" "https://modland.com/pub/modules/Protracker/Captain/beyond%20music.mod"
+test_remote_cache_access_record_refresh "Sidecar access record refresh" "$LOCAL_TEST_SERVER_URL/fixtures/modules/space_debris.mod"
+test_no_orphaned_cache_access_temp_files_under_parallel_hits "No orphaned sidecar temp files" "$LOCAL_TEST_SERVER_URL/fixtures/modules/space_debris.mod"
+test_convert_url_uses_canonical_flac "Canonical FLAC conversion has no WAV sibling" "$LOCAL_TEST_SERVER_URL/fixtures/modules/stormlord.ahx?case=canonical-flac"
+test_play_endpoint_serves_existing_flac "Play endpoint serves existing FLAC" "$LOCAL_TEST_SERVER_URL/fixtures/modules/space_debris.mod"
+test_local_cleanup_preserves_refreshed_flac "Local cleanup preserves refreshed canonical FLAC" "$LOCAL_TEST_SERVER_URL/fixtures/modules/stormlord.ahx?case=cleanup-refreshed-flac"
 
 _create_stale_conversion_lock() {
     LOCAL_CACHE_HASH=$1
@@ -3379,7 +3398,7 @@ test_url "LHA archive" "$AMINET_LHA_ARCHIVE_URL"
 test_url "Custom: LED Storm Modland direct module" "$LED_STORM_MODLAND_URL"
 test_url "Project-X module" "$PROJECT_X_THESMOPHORIA_URL"
 test_url "ZIP archive" "https://files.scene.org/get:fi-https/music/artists/4-mat/chip_shop.zip"
-test_url "RJP module" "https://modland.com/pub/modules/Richard%20Joseph/Richard%20Joseph/cannon%20fodder%20(intro).sng" "https://modland.com/pub/modules/Richard%20Joseph/Richard%20Joseph/cannon%20fodder%20(intro).ins"
+test_url "RJP module" "$LOCAL_TEST_SERVER_URL/fixtures/modules/cannon_fodder_intro.sng" "$LOCAL_TEST_SERVER_URL/fixtures/modules/cannon_fodder_intro.ins"
 test_convert_url_error "Convert URL unsupported remote file" "$LOCAL_TEST_SERVER_URL/fixtures/modules/gutenberg.txt" "" 400 "Could not detect module metadata. The file may be corrupt or not a supported module."
 test_convert_url_error "Convert URL corrupt ZIP archive" "$LOCAL_TEST_SERVER_URL/fixtures/invalid/invalid-archive.zip" "" 400 "ZIP extraction failed: Bad ZIP file"
 # Archive safety: list-only validation rejects archives without a module.
@@ -3438,7 +3457,7 @@ test_metadata_extraction "Full metadata" "https://modland.com/pub/modules/Protra
 test_metadata_extraction "Custom module" "https://zakalwe.fi/uade/amiga-music/customs/WingsOfDeath-Levels1-7/cust.WingsOfDeath-Levels1-7" "" "" "Custom" "Custom" 8
 test_metadata_extraction "LHA: Custom module with multiple files" "$CUSTOM_MULTI_LHA_URL" "" "" "Custom" "Custom" 8
 test_concurrent_lha_probe_requests
-test_metadata_extraction "Partial metadata" "https://modland.com/pub/modules/Richard%20Joseph/Richard%20Joseph/cannon%20fodder%20(intro).sng" "https://modland.com/pub/modules/Richard%20Joseph/Richard%20Joseph/cannon%20fodder%20(intro).ins" "" "" "Richard Joseph Player" 2
+test_metadata_extraction "Partial metadata" "$LOCAL_TEST_SERVER_URL/fixtures/modules/cannon_fodder_intro.sng" "$LOCAL_TEST_SERVER_URL/fixtures/modules/cannon_fodder_intro.ins" "" "" "Richard Joseph Player" 2
 
 # Subsong duration tests
 test_subsong_durations "Multi-subsong TFMX module" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/mdat.turrican%202%20level%200-intro" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/smpl.turrican%202%20level%200-intro" 3
