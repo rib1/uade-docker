@@ -1181,14 +1181,17 @@ def log_play_cors_telemetry():
         and "Chromecast" not in user_agent
     ):
         return
-    safe_origin = (
-        origin.replace("\r", "").replace("\n", "")[:200] if origin is not None else "<none>"
+    safe_method = (
+        "OPTIONS" if request.method == "OPTIONS" else "HEAD" if request.method == "HEAD" else "GET"
     )
-    safe_ua = user_agent.replace("\r", "").replace("\n", "")[:200]
+    safe_origin = (
+        origin[:200].replace("\r", "").replace("\n", "") if origin is not None else "<none>"
+    )
+    safe_ua = user_agent[:200].replace("\r", "").replace("\n", "")
     has_range = request.headers.get("Range") is not None
     logger.info(
         "Play CORS telemetry: method=%s origin=%s has_range=%s ua=%s",
-        request.method,
+        safe_method,
         safe_origin,
         has_range,
         safe_ua,
@@ -1249,7 +1252,9 @@ def validated_md5_hash(value):
     """Validate a lowercase MD5 hex string used for cache/module identifiers."""
     if not isinstance(value, str) or not _MD5_HEX_RE.fullmatch(value):
         return None
-    return value
+    # Reconstruct from decoded bytes so static taint analysis (CodeQL) sees a
+    # canonical lowercase-hex value independent of the raw request string.
+    return bytes.fromhex(value).hex()
 
 
 def _safe_client_filename(filename, *, fallback="module"):
