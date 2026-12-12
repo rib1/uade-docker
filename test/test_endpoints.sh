@@ -60,6 +60,18 @@ _perform_convert_url_call_with_agent_header() {
     HTTP_CODE=$(echo "$RESPONSE_ALL" | tail -n1)
     RESPONSE_BODY=$(echo "$RESPONSE_ALL" | sed '$d')
 
+    # Retry once on transient upstream 502s for live external HTTPS sources (e.g. Modland).
+    if [ "$HTTP_CODE" -eq 502 ] && [[ "$LOCAL_URL" == https://* ]]; then
+        echo "Transient HTTP 502 for $LOCAL_URL; retrying once in 2s..." >&2
+        sleep 2
+        RESPONSE_ALL=$(curl -s -w "\n%{http_code}" -X POST \
+            "${CURL_HEADERS[@]}" \
+            -d "$JSON_PAYLOAD" \
+            "$BASE_URL/convert-url")
+        HTTP_CODE=$(echo "$RESPONSE_ALL" | tail -n1)
+        RESPONSE_BODY=$(echo "$RESPONSE_ALL" | sed '$d')
+    fi
+
     echo "$HTTP_CODE"
     echo "$RESPONSE_BODY"
 }
@@ -89,6 +101,18 @@ _perform_convert_url_call() {
     HTTP_CODE=$(echo "$RESPONSE_ALL" | tail -n1)
     RESPONSE_BODY=$(echo "$RESPONSE_ALL" | sed '$d')
 
+    # Retry once on transient upstream 502s for live external HTTPS sources (e.g. Modland).
+    if [ "$HTTP_CODE" -eq 502 ] && [[ "$LOCAL_URL" == https://* ]]; then
+        echo "Transient HTTP 502 for $LOCAL_URL; retrying once in 2s..." >&2
+        sleep 2
+        RESPONSE_ALL=$(curl -s -w "\n%{http_code}" -X POST \
+            "${CURL_HEADERS[@]}" \
+            -d "$JSON_PAYLOAD" \
+            "$BASE_URL/convert-url")
+        HTTP_CODE=$(echo "$RESPONSE_ALL" | tail -n1)
+        RESPONSE_BODY=$(echo "$RESPONSE_ALL" | sed '$d')
+    fi
+
     echo "$HTTP_CODE"
     echo "$RESPONSE_BODY"
 }
@@ -115,6 +139,18 @@ _perform_probe_url_call() {
 
     HTTP_CODE=$(echo "$RESPONSE_ALL" | tail -n1)
     RESPONSE_BODY=$(echo "$RESPONSE_ALL" | sed '$d')
+
+    # Retry once on transient upstream 502s for live external HTTPS sources (e.g. Modland).
+    if [ "$HTTP_CODE" -eq 502 ] && [[ "$LOCAL_URL" == https://* ]]; then
+        echo "Transient HTTP 502 for probe $LOCAL_URL; retrying once in 2s..." >&2
+        sleep 2
+        RESPONSE_ALL=$(curl -s -w "\n%{http_code}" -X POST \
+            -H "Content-Type: application/json" \
+            -d "$JSON_PAYLOAD" \
+            "$BASE_URL/probe-url")
+        HTTP_CODE=$(echo "$RESPONSE_ALL" | tail -n1)
+        RESPONSE_BODY=$(echo "$RESPONSE_ALL" | sed '$d')
+    fi
 
     echo "$HTTP_CODE"
     echo "$RESPONSE_BODY"
