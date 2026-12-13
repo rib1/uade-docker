@@ -105,7 +105,7 @@ GIT_BIN: Final = "/usr/bin/git"
 UADE123_BIN: Final = "/usr/local/bin/uade123"
 FLAC_BIN: Final = "/usr/bin/flac"
 LHA_BIN: Final = "/usr/bin/lha"
-AUDIO_STREAM_CHUNK_SIZE: Final = 64 * 1024
+AUDIO_STREAM_CHUNK_SIZE: Final = 256 * 1024
 MAX_RANGE_CHUNK_BYTES: Final = 20 * 1024 * 1024
 
 # ---------- Regex for validating MD5 hex hashes ----------
@@ -3688,17 +3688,22 @@ def client_config_js():
     return _send_asset(content, "application/javascript", version=version)
 
 
+# Immutable runtime metadata probed once at startup for /health
+PYTHON_VERSION: Final = sys.version.split()[0]
+OS_PLATFORM: Final = platform.platform()
+HEALTH_BINARIES: Final[dict[str, bool]] = {
+    "uade123": Path(UADE123_BIN).exists(),
+    "flac": shutil.which("flac") is not None,
+    "lha": shutil.which("lha") is not None,
+    "unzip": shutil.which("unzip") is not None,
+}
+
+
 @app.route("/health")
 @limiter.exempt
 def health():
     """Health check for load balancers with detailed runtime information"""
-    # Check for presence of required external binaries
-    binaries = {
-        "uade123": Path(UADE123_BIN).exists(),
-        "flac": shutil.which("flac") is not None,
-        "lha": shutil.which("lha") is not None,
-        "unzip": shutil.which("unzip") is not None,
-    }
+    binaries = dict(HEALTH_BINARIES)
 
     # Gather cache information (redact sensitive parts of URI)
     cache_info = {
@@ -3735,8 +3740,8 @@ def health():
             "started_at": STARTED_AT.isoformat(),
             "uptime_seconds": int(time.time() - START_TIME),
             "uade_available": binaries["uade123"],
-            "python_version": sys.version.split()[0],
-            "os_platform": platform.platform(),
+            "python_version": PYTHON_VERSION,
+            "os_platform": OS_PLATFORM,
             "memory": get_memory_usage(),
             "disk": get_disk_usage(TEMP_BASE),
             "binaries": binaries,
