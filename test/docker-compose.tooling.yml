@@ -8,7 +8,7 @@ services:
   gitleaks:
     image: zricethezav/gitleaks:v8.30.1
   shellcheck:
-    image: koalaman/shellcheck:v0.11.0
+    image: koalaman/shellcheck:v0.12.0
   k6:
     image: grafana/k6:2.4.0
   playwright:
