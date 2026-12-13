@@ -918,7 +918,7 @@ if ($ShellCheck) {
             $output = & docker run --rm `
                 -v "${ProjectRoot}:/workspace" `
                 --workdir /workspace `
-                $SHELLCHECK_IMAGE -x --severity=style "$relativePath" 2>&1
+                $SHELLCHECK_IMAGE -x --severity=style --enable=avoid-negated-conditions,deprecate-which,useless-use-of-cat "$relativePath" 2>&1
             $exitCode = $LASTEXITCODE
             if ($exitCode -ne 0) {
                 $ShellcheckFailed = $true

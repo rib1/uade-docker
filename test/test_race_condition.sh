@@ -156,7 +156,7 @@ for response_file in "$PLAY_RESP_1" "$PLAY_RESP_2"; do
         exit 1
     fi
 
-    if ! echo "$PLAY_HEADERS" | grep -qi "^Content-Type: audio/flac"; then
+    if ! grep -qi "^Content-Type: audio/flac" <<< "$PLAY_HEADERS"; then
         echo "ERROR: Play endpoint did not serve FLAC during parallel playback"
         echo "Headers: $PLAY_HEADERS"
         exit 1
