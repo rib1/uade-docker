@@ -20,7 +20,6 @@ RUN apk add --no-cache \
     coreutils=~9.11 \
     libatomic=~15.2.0 \
     curl=~8.23 \
-    shellcheck=~0.11 \
     docker-cli=~29.10 \
     && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
@@ -28,11 +27,12 @@ RUN apk add --no-cache \
 # Copy manifests individually so a change in one does not bust the
 # install layers that only depend on a different manifest.
 
-# Install hadolint and actionlint from tooling manifest tags
+# Install hadolint, actionlint, gitleaks, and shellcheck from tooling manifest tags
 COPY test/docker-compose.tooling.yml /tmp/quality/docker-compose.tooling.yml
 RUN ACTIONLINT_TAG="$(sed -n 's|^    image: rhysd/actionlint:||p' /tmp/quality/docker-compose.tooling.yml)" \
     && HADOLINT_TAG="$(sed -n 's|^    image: hadolint/hadolint:||p' /tmp/quality/docker-compose.tooling.yml)" \
     && GITLEAKS_TAG="$(sed -n 's|^    image: zricethezav/gitleaks:||p' /tmp/quality/docker-compose.tooling.yml)" \
+    && SHELLCHECK_TAG="$(sed -n 's|^    image: koalaman/shellcheck:||p' /tmp/quality/docker-compose.tooling.yml)" \
     && HADOLINT_VERSION="${HADOLINT_TAG#v}" \
     && GITLEAKS_VERSION="${GITLEAKS_TAG#v}" \
     && curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_TAG}/actionlint_${ACTIONLINT_TAG}_linux_amd64.tar.gz" -o /tmp/actionlint.tar.gz \
@@ -46,7 +46,11 @@ RUN ACTIONLINT_TAG="$(sed -n 's|^    image: rhysd/actionlint:||p' /tmp/quality/d
     && tar xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks \
     && mv /tmp/gitleaks /usr/local/bin/gitleaks \
     && chmod +x /usr/local/bin/gitleaks \
-    && rm -f /tmp/gitleaks.tar.gz
+    && rm -f /tmp/gitleaks.tar.gz \
+    && curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_TAG}/shellcheck-${SHELLCHECK_TAG}.linux.x86_64.tar.xz" -o /tmp/shellcheck.tar.xz \
+    && python3 -c "import shutil, tarfile; tf = tarfile.open('/tmp/shellcheck.tar.xz', 'r:xz'); src = tf.extractfile('shellcheck-${SHELLCHECK_TAG}/shellcheck'); dst = open('/usr/local/bin/shellcheck', 'wb'); shutil.copyfileobj(src, dst); dst.close(); tf.close()" \
+    && chmod +x /usr/local/bin/shellcheck \
+    && rm -f /tmp/shellcheck.tar.xz
 
 # Install frontend quality tools globally from manifest pins
 COPY test/package.json /tmp/quality/package.json

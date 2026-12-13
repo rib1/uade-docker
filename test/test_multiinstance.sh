@@ -255,7 +255,7 @@ test_convert_probed_invalid_hash_on_b() {
         return
     fi
 
-    if ! echo "$BODY" | grep -q "Invalid module hash"; then
+    if ! grep -q "Invalid module hash" <<< "$BODY"; then
         record_failure "$TEST_NAME" "unexpected error body for invalid hash; body=${BODY}"
         return
     fi
@@ -359,8 +359,8 @@ test_probe_url_negative_on_a_and_b() {
         return
     fi
 
-    if ! echo "$PROBE_A_BODY" | grep -q "External module URL could not be fetched" || \
-       ! echo "$PROBE_B_BODY" | grep -q "External module URL could not be fetched"; then
+    if ! grep -q "External module URL could not be fetched" <<< "$PROBE_A_BODY" || \
+       ! grep -q "External module URL could not be fetched" <<< "$PROBE_B_BODY"; then
         record_failure "$TEST_NAME" "unexpected probe-url negative body; body_a=${PROBE_A_BODY}; body_b=${PROBE_B_BODY}"
         return
     fi
@@ -382,7 +382,7 @@ test_convert_probed_empty_body_on_b() {
         return
     fi
 
-    if ! echo "$BODY" | grep -q "Invalid request body"; then
+    if ! grep -q "Invalid request body" <<< "$BODY"; then
         record_failure "$TEST_NAME" "unexpected error body for empty request; body=${BODY}"
         return
     fi
@@ -429,7 +429,7 @@ test_play_unknown_file_id_on_b() {
         return
     fi
 
-    if ! echo "$BODY" | grep -q "File not found or forbidden"; then
+    if ! grep -q "File not found or forbidden" <<< "$BODY"; then
         record_failure "$TEST_NAME" "unexpected body for unknown file_id; body=${BODY}"
         return
     fi
@@ -465,7 +465,7 @@ test_probe_on_a_convert_on_b_expected_gap() {
     CONVERT_CODE=$(echo "$CONVERT_ALL" | tail -n1)
     CONVERT_BODY=$(echo "$CONVERT_ALL" | sed '$d')
 
-    if [ "$CONVERT_CODE" -eq 404 ] && echo "$CONVERT_BODY" | grep -q "Module not found"; then
+    if [ "$CONVERT_CODE" -eq 404 ] && grep -q "Module not found" <<< "$CONVERT_BODY"; then
         record_success "$TEST_NAME"
         return
     fi
@@ -496,7 +496,7 @@ test_queue_hop_probe_convert_play() {
     CONVERT_CODE=$(echo "$CONVERT_ALL" | tail -n1)
     CONVERT_BODY=$(echo "$CONVERT_ALL" | sed '$d')
 
-    if [ "$CONVERT_CODE" -eq 404 ] && echo "$CONVERT_BODY" | grep -q "Module not found"; then
+    if [ "$CONVERT_CODE" -eq 404 ] && grep -q "Module not found" <<< "$CONVERT_BODY"; then
         UPLOAD_ALL=$(upload_file_until_ready "$BASE_URL_A" "fixtures/modules/space_debris.mod")
         UPLOAD_CODE=$(echo "$UPLOAD_ALL" | tail -n1)
         UPLOAD_BODY=$(echo "$UPLOAD_ALL" | sed '$d')
