@@ -3187,8 +3187,8 @@ print_endpoint_coverage_summary() {
 
 # Wait for the service to be up
 echo "Waiting for uade-web-player to be available..."
-timeout 60 curl --fail --silent --show-error \
-    --retry 30 --retry-delay 2 --retry-all-errors \
+curl --fail --silent --show-error \
+    --retry 30 --retry-delay 2 --retry-max-time 60 --retry-all-errors \
     --connect-timeout 2 --max-time 5 "$BASE_URL/health" > /dev/null || {
         echo "ERROR: Web Player did not become healthy within the readiness deadline."
         exit 1

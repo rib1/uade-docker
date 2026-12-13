@@ -50,9 +50,7 @@ jobs:
           DEFAULT_TAG="3.05-base.1"
           if [ -n "$IMAGE" ]; then
             NAME_TAG=$(echo "$IMAGE" | awk -F'/' '{print $NF}')
-            if echo "$NAME_TAG" | grep -q ':'; then
-              :
-            else
+            if [[ "$NAME_TAG" != *:* ]]; then
               NAME_TAG="${NAME_TAG}:${DEFAULT_TAG}"
             fi
             BASE_IMAGE="ghcr.io/${{ github.repository_owner }}/uade-cli:${NAME_TAG}"

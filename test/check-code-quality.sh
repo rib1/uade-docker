@@ -1153,7 +1153,7 @@ if [ "$RUN_SHELLCHECK" = true ]; then
         echo "Found $FILE_COUNT shell script(s). Validating..."
 
         if command -v shellcheck >/dev/null 2>&1; then
-            OUTPUT=$(shellcheck -x --severity=style "${SHELL_FILES[@]}" 2>&1)
+            OUTPUT=$(shellcheck -x --severity=style --enable=avoid-negated-conditions,deprecate-which,useless-use-of-cat "${SHELL_FILES[@]}" 2>&1)
             EXIT_CODE=$?
         else
             SHELL_FILES_REL=()
@@ -1163,7 +1163,7 @@ if [ "$RUN_SHELLCHECK" = true ]; then
             OUTPUT=$(docker run --rm \
                 -v "${PROJECT_ROOT}:/workspace" \
                 --workdir /workspace \
-                "${SHELLCHECK_IMAGE}" -x --severity=style "${SHELL_FILES_REL[@]}" 2>&1)
+                "${SHELLCHECK_IMAGE}" -x --severity=style --enable=avoid-negated-conditions,deprecate-which,useless-use-of-cat "${SHELL_FILES_REL[@]}" 2>&1)
             EXIT_CODE=$?
         fi
 
