@@ -215,7 +215,7 @@ Amiga modules often come in **LHA archives** (classic Amiga compression). The sy
 
 1. Detects LHA/ZIP via magic bytes: `is_lha_file()`, `is_zip_file()`
 2. Extracts to temp dir: `extract_lha()` uses `/usr/bin/lha` binary
-3. Searches for the first playable module: `find_music_file()` checks file extensions
+3. Searches for the first playable module: `_select_archive_members()` checks file extensions
 4. Dual-file modules (TFMX mdat/smpl, RJP .mdat/.smp) auto-detected and paired
 
 **Supported module extensions** are defined in `MODULE_FILE_EXTENSIONS`:
