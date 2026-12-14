@@ -2101,27 +2101,6 @@ def _validate_archive_output_names(member_names, extraction_id):
         raise ArchiveValidationError("archive members have colliding sanitized filenames")
 
 
-def find_music_file(extract_dir):
-    """
-    Find and return the first music file in a directory matching known extensions or prefixes.
-    """
-    music_files = []
-    for file_path in extract_dir.rglob("*"):
-        if file_path.is_file():
-            # Strip is applied to remove any leading/trailing spaces from extension and prefix,
-            # which can occur in extracted files (e.g., 'Spirit-Creator.mod '), ensuring
-            # robust matching.
-            ext = file_path.suffix.lower()[1:].strip()
-            prefix = file_path.name.lower().split(".")[0].strip()
-            if ext in PLAYABLE_MODULE_EXTENSIONS or prefix in PLAYABLE_MODULE_EXTENSIONS:
-                music_files.append(file_path)
-    if not music_files:
-        return None, 0
-    # Select the last file alphabetically to ensure deterministic selection.
-    # This tends to select later tracks or versions (e.g., 'track2' over 'track1').
-    return max(music_files), len(music_files)
-
-
 def _detect_archive_type(file_path) -> str | None:
     """Detect whether a file is an LHA or ZIP archive in a single header read."""
     try:
@@ -3165,68 +3144,13 @@ def process_audio_conversion(
                 cache_hash=cache_hash,
             )
 
-        # Calculate cache hash first to check for cached metadata
-        cache_hash = get_file_hash(input_path)
-
-        # Try to load cached metadata first to avoid expensive metadata detection
-        cached_metadata = load_metadata_cache(cache_hash)
-        if cached_metadata:
-            # Use cached metadata instead of running detection
-            metadata = _metadata_success(
-                module_name=cached_metadata.get("module_name"),
-                module_format=cached_metadata.get("module_format"),
-                player_format=cached_metadata.get("player_format", "Module"),
-                subsongs=cached_metadata.get("subsongs", 1),
-            )
-            logger.info(
-                f"Using cached metadata for {cache_hash}: "
-                f"{metadata.module_name} ({metadata.player_format})"
-            )
-        else:
-            # No cached metadata, run detection
-            # Use a unique lock file for metadata detection (per thread/process)
-            unique_metadata_lock = MODULES_DIR / f"{cache_hash}.metadatalock.{new_unique_id()}"
-            unique_metadata_lock.touch(exist_ok=True)
-            try:
-                metadata = detect_module_metadata(input_path)
-            finally:
-                unique_metadata_lock.unlink(missing_ok=True)
-
-        # Truncates file to 0 bytes if metadata detection fails.
-        # This prevents disk abuse and caches the fact that this URL provides an invalid module.
-        # Only truncates if no other .metadatalock.* files exist for this module.
-        # Retains original content if metadata is detected but conversion fails (for debug).
+        metadata, cache_hash, cached_metadata = detect_cached_module_metadata(
+            input_resolved,
+            sample_file_and_alias=sample_file_and_alias,
+        )
         if not metadata.success:
-            # Check for any remaining .metadatalock.* files for this module
-            lock_glob = MODULES_DIR.glob(f"{cache_hash}.metadatalock.*")
-            if not any(lock_glob):
-                logger.info(
-                    f"Could not detect metadata for {input_path}. "
-                    "Truncating file to 0 bytes to cache as invalid module."
-                )
-                with Path(input_resolved).open("w") as _:  # Truncate to 0 bytes
-                    pass
-
-                # Also truncate any associated sample files to prevent disk abuse
-                if sample_file_and_alias is not None:
-                    for sample_file_path in sample_file_and_alias.paths():
-                        if sample_file_path and sample_file_path.exists():
-                            # Remove symlinks, truncate regular files
-                            if sample_file_path.is_symlink():
-                                sample_file_path.unlink(missing_ok=True)
-                                logger.info(f"Removed sample symlink: {sample_file_path}")
-                            else:
-                                with Path(sample_file_path).open("w") as _:
-                                    pass
-                                logger.info(f"Truncated sample file to 0 bytes: {sample_file_path}")
-            else:
-                logger.info(
-                    f"Could not detect metadata for {input_path}, but other locks exist. "
-                    "Retaining file for ongoing metadata detection."
-                )
             return _conversion_failure(
-                "Could not detect module metadata. "
-                "The file may be corrupt or not a supported module.",
+                INVALID_MODULE_ERROR,
                 player_format=metadata.player_format,
                 module_name=metadata.module_name,
                 module_format=metadata.module_format,
@@ -3798,27 +3722,34 @@ def test_run_cleanup():
     )
 
 
+def _resolve_test_converted_artifact(data):
+    """Validate file_id and extension for test routes targeting CONVERTED_DIR artifacts."""
+    file_id = validated_file_id(data.get("file_id"))
+    ext = data.get("ext")
+    if file_id is None:
+        return None, None, None, json_response({"error": "Invalid file_id"}, 400)
+    if ext not in {".wav", ".flac", ".json"}:
+        return None, None, None, json_response({"error": "Invalid extension"}, 400)
+
+    target_path = (CONVERTED_DIR / f"{file_id}{ext}").resolve()
+    try:
+        target_path.relative_to(CONVERTED_DIR.resolve())
+    except ValueError:
+        return None, None, None, json_response({"error": "Invalid target path"}, 400)
+
+    return file_id, ext, target_path, None
+
+
 @test_route("/test/set-local-file-mtime", methods=["POST"])
 def test_set_local_file_mtime():
     """Set a converted local file mtime in test mode to exercise cleanup behavior."""
     data = request_json_or_empty()
-    file_id = validated_file_id(data.get("file_id"))
-    ext = data.get("ext")
+    _, _, target_path, error_response = _resolve_test_converted_artifact(data)
+    if error_response is not None:
+        return error_response
     mtime_epoch = data.get("mtime_epoch")
-
-    if file_id is None:
-        return json_response({"error": "Invalid file_id"}, 400)
-    if ext not in {".wav", ".flac", ".json"}:
-        return json_response({"error": "Invalid extension"}, 400)
     if not isinstance(mtime_epoch, (int, float)):
         return json_response({"error": "Invalid mtime_epoch"}, 400)
-
-    target_path = (CONVERTED_DIR / f"{file_id}{ext}").resolve()
-    converted_dir_base = CONVERTED_DIR.resolve()
-    try:
-        target_path.relative_to(converted_dir_base)
-    except ValueError:
-        return json_response({"error": "Invalid target path"}, 400)
 
     if not target_path.exists():
         return json_response({"error": "File not found"}, 404)
@@ -3895,20 +3826,9 @@ def test_create_stale_conversion_lock():
 def test_remove_cache_artifact():
     """Remove a local and remote cache artifact in test mode to force specific cache paths."""
     data = request_json_or_empty()
-    file_id = validated_file_id(data.get("file_id"))
-    ext = data.get("ext")
-
-    if file_id is None:
-        return json_response({"error": "Invalid file_id"}, 400)
-    if ext not in {".wav", ".flac", ".json"}:
-        return json_response({"error": "Invalid extension"}, 400)
-
-    local_path = (CONVERTED_DIR / f"{file_id}{ext}").resolve()
-    converted_dir_base = CONVERTED_DIR.resolve()
-    try:
-        local_path.relative_to(converted_dir_base)
-    except ValueError:
-        return json_response({"error": "Invalid target path"}, 400)
+    file_id, ext, local_path, error_response = _resolve_test_converted_artifact(data)
+    if error_response is not None:
+        return error_response
 
     remote_path = f"{root_cache}/{file_id}{ext}"
     local_removed = False
@@ -4208,7 +4128,7 @@ def detect_cached_module_metadata(input_path, sample_file_and_alias=None):
             f"Using cached metadata for {cache_hash}: "
             f"{metadata.module_name} ({metadata.player_format})"
         )
-        return metadata, cache_hash
+        return metadata, cache_hash, cached_metadata
 
     unique_metadata_lock = MODULES_DIR / f"{cache_hash}.metadatalock.{new_unique_id()}"
     unique_metadata_lock.touch(exist_ok=True)
@@ -4243,7 +4163,7 @@ def detect_cached_module_metadata(input_path, sample_file_and_alias=None):
                 "Retaining file for ongoing metadata detection."
             )
 
-    return metadata, cache_hash
+    return metadata, cache_hash, None
 
 
 @dataclass(slots=True)
@@ -4502,7 +4422,7 @@ def process_module_probe_response(
         module_path = prepared_source.module_path
         filename = prepared_source.filename
 
-        metadata, inner_cache_hash = detect_cached_module_metadata(
+        metadata, inner_cache_hash, _ = detect_cached_module_metadata(
             module_path, sample_file_and_alias=sample_file_and_alias
         )
 
