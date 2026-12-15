@@ -43,6 +43,7 @@ module.exports = {
     "eslint",
     "stylelint",
     "htmlhint",
+    "jscpd",
     "modern-web-guidance",
     "pa11y-ci",
   ],
