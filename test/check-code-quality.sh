@@ -185,6 +185,9 @@ Backend Python Checks:
   --mypy
   --vulture
 
+Cross-Language Checks:
+  --jscpd
+
 Infrastructure Checks:
   --hadolint
   --compose
@@ -199,7 +202,6 @@ Markdown And Documentation Checks:
 
 Manual Scans (excluded from default checks):
   --modern-web-guidance
-  --jscpd
 EOF
 }
 
@@ -974,7 +976,12 @@ if [ "$RUN_JSCPD" = true ]; then
 
     echo "Running JSCPD on web/server.py and web/static/app.js..."
 
+    LOCAL_JSCPD_VERSION=""
     if command -v jscpd >/dev/null 2>&1; then
+        LOCAL_JSCPD_VERSION="$(jscpd --version 2>/dev/null | head -n1 | tr -d '\r')"
+    fi
+
+    if [ "$LOCAL_JSCPD_VERSION" = "jscpd ${JSCPD_VERSION}" ] || [ "$LOCAL_JSCPD_VERSION" = "${JSCPD_VERSION}" ]; then
         OUTPUT=$(cd "${PROJECT_ROOT}" && jscpd --min-lines 10 --min-tokens 70 --threshold 0 --reporters consoleFull web/server.py web/static/app.js 2>&1)
         EXIT_CODE=$?
     else
