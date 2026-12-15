@@ -17,11 +17,15 @@ async function verifyMotionAndStatusAnnouncements(browser) {
       const page = await context.newPage();
       await page.goto(accessibilityScenarios[0].url, { waitUntil: "networkidle" });
       await page.hover(".url-form");
-      await page.waitForFunction((preference) => {
+      await page.hover("#url-submit");
+      await page.waitForFunction(() => {
         const form = window.document.querySelector(".url-form");
-        const transform = window.getComputedStyle(form).transform;
-        return preference === "reduce" ? transform === "none" : transform !== "none";
-      }, reducedMotion, { timeout: 5000 });
+        const submit = window.document.getElementById("url-submit");
+        return (
+          window.getComputedStyle(form).transform === "none" &&
+          window.getComputedStyle(submit).transform === "none"
+        );
+      }, null, { timeout: 5000 });
       await page.evaluate((preference) => {
         const region = window.document.getElementById("status-container");
         if (
@@ -57,8 +61,9 @@ async function verifyMotionAndStatusAnnouncements(browser) {
         }
         const dropZone = window.document.querySelector(".drop-zone");
         dropZone.classList.add("drag-over");
-        if (preference === "reduce" && window.getComputedStyle(dropZone).transform !== "none") {
-          throw new Error("Drop feedback must respect reduced motion.");
+        const dropZoneTransform = window.getComputedStyle(dropZone).transform;
+        if (preference === "reduce" ? dropZoneTransform !== "none" : dropZoneTransform === "none") {
+          throw new Error(`Drop feedback motion must respect ${preference}.`);
         }
         const scrolls = [];
         window.Element.prototype.scrollIntoView = function (options) {
