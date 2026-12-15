@@ -65,7 +65,8 @@ ghcr.io/rib1/uade-cli:<tag>
 
 | Tag Pattern | Purpose | Lifecycle |
 |---|---|---|
-| `3.05-base.6` | Release/stable (version) | Stable, pinned in Dockerfile.web |
+| `3.05-base.6` | Latest CLI release (version) | Published CLI release tag |
+| `3.05-base.1` | Web runtime pin | Currently pinned in `Dockerfile.web` |
 | `3.05-base.latest` | Latest patch for this UADE version | Updates when new build published |
 | `latest` | Global latest | Always points to newest UADE version |
 | `3.05-base` | Latest build for UADE 3.05, any variant | Updates when 3.05 rebuild occurs |
