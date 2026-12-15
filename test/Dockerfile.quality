@@ -11,16 +11,16 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/ /usr/local/lib/node_modules/
 
 # Install bash, Python, Docker CLI, and other utilities
-# Use version-family pins so Alpine revision bumps (for example `-r1` -> `-r2`)
-# do not break CI while we still stay on the intended package release line.
+# Use major-family pins so Alpine minor/revision bumps (for example `8.23` -> `8.24`
+# or `-r1` -> `-r2`) do not break unrelated PR builds while Hadolint DL3018 stays satisfied.
 RUN apk add --no-cache \
-    bash=~5.3 \
-    grep=~3.12 \
-    findutils=~4.11.0 \
-    coreutils=~9.11 \
-    libatomic=~15.2.0 \
-    curl=~8.24 \
-    docker-cli=~29.10 \
+    bash=~5 \
+    grep=~3 \
+    findutils=~4 \
+    coreutils=~9 \
+    libatomic=~15 \
+    curl=~8 \
+    docker-cli=~29 \
     && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
