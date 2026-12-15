@@ -99,8 +99,10 @@ module.exports = async function verifyMediaSessionNavigation(browser, url) {
           await addButton.textContent() !== originalText || !await addButton.isEnabled()) {
         throw new Error(`The ${source} Add To Queue button must stop spinning and restore its label after autoplay.`);
       }
-      if (await page.locator(".playlist-play-btn").textContent() !== "Play") {
-        throw new Error("The queue Play button must not inherit the Add To Queue label.");
+      const queuePlayBtn = page.locator(".playlist-play-btn");
+      if (await queuePlayBtn.textContent() !== "⏸ Pause" ||
+          await queuePlayBtn.getAttribute("aria-pressed") !== "true") {
+        throw new Error("The active queue Play button must show the Pause toggle while playing.");
       }
       await page.reload({ waitUntil: "networkidle" });
     }
@@ -207,8 +209,9 @@ module.exports = async function verifyMediaSessionNavigation(browser, url) {
       null, { timeout: 5000 });
       await page.click(".playlist-item.active .playlist-play-btn");
       await page.waitForFunction(() =>
+        !window.document.getElementById("url-submit").disabled &&
         window.document.querySelector(".playlist-item.active .playlist-play-btn")
-          .textContent.includes("Playing"),
+          .querySelector(".loading") === null,
       null, { timeout: 5000 });
       releaseMetadata();
       await expectTrack("Middle");
