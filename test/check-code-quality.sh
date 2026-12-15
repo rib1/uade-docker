@@ -124,6 +124,7 @@ fi
 ESLINT_VERSION="$(read_npm_tool_version eslint)"
 STYLELINT_VERSION="$(read_npm_tool_version stylelint)"
 HTMLHINT_VERSION="$(read_npm_tool_version htmlhint)"
+JSCPD_VERSION="$(read_npm_tool_version jscpd)"
 KNIP_VERSION="$(read_npm_tool_version knip)"
 PURGECSS_VERSION="$(read_npm_tool_version purgecss)"
 BLACK_VERSION="$(read_pip_tool_version black)"
@@ -198,6 +199,7 @@ Markdown And Documentation Checks:
 
 Manual Scans (excluded from default checks):
   --modern-web-guidance
+  --jscpd
 EOF
 }
 
@@ -224,6 +226,7 @@ enable_only_check() {
     RUN_CODEQL_SYNC=false
     RUN_MYPY=false
     RUN_VULTURE=false
+    RUN_JSCPD=false
     RUN_INSTRUCTIONS=false
     RUN_DOCUMENTATION=false
     RUN_PURGECSS=false
@@ -251,6 +254,7 @@ enable_only_check() {
         codeql-sync) RUN_CODEQL_SYNC=true ;;
         mypy) RUN_MYPY=true ;;
         vulture) RUN_VULTURE=true ;;
+        jscpd) RUN_JSCPD=true ;;
         instructions) RUN_INSTRUCTIONS=true ;;
         documentation) RUN_DOCUMENTATION=true ;;
         purgecss) RUN_PURGECSS=true ;;
@@ -283,6 +287,7 @@ RUN_PYTHON_SYNC=true
 RUN_CODEQL_SYNC=true
 RUN_MYPY=true
 RUN_VULTURE=true
+RUN_JSCPD=true
 RUN_INSTRUCTIONS=true
 RUN_DOCUMENTATION=true
 RUN_MODERN_WEB_GUIDANCE=false
@@ -379,6 +384,10 @@ for arg in "$@"; do
             ;;
         --vulture)
             enable_only_check vulture
+            shift
+            ;;
+        --jscpd)
+            enable_only_check jscpd
             shift
             ;;
         --instructions)
@@ -956,6 +965,30 @@ if [ "$RUN_VULTURE" = true ]; then
         print_result "Vulture" 0
     else
         print_result "Vulture" $EXIT_CODE "$OUTPUT"
+    fi
+fi
+
+# JSCPD Code Duplication Check
+if [ "$RUN_JSCPD" = true ]; then
+    print_header "JSCPD - Code Duplication Audit"
+
+    echo "Running JSCPD on web/server.py and web/static/app.js..."
+
+    if command -v jscpd >/dev/null 2>&1; then
+        OUTPUT=$(cd "${PROJECT_ROOT}" && jscpd --min-lines 10 --min-tokens 70 --threshold 0 --reporters consoleFull web/server.py web/static/app.js 2>&1)
+        EXIT_CODE=$?
+    else
+        OUTPUT=$(docker run --rm \
+               -v "${PROJECT_ROOT}:/workspace" \
+               --workdir /workspace \
+               node:26-alpine sh -lc "npm install -g jscpd@${JSCPD_VERSION} >/dev/null && jscpd --min-lines 10 --min-tokens 70 --threshold 0 --reporters consoleFull web/server.py web/static/app.js" 2>&1)
+        EXIT_CODE=$?
+    fi
+
+    if [ $EXIT_CODE -eq 0 ]; then
+        print_result "JSCPD" 0
+    else
+        print_result "JSCPD" $EXIT_CODE "$OUTPUT"
     fi
 fi
 
