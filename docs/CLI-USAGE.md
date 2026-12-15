@@ -1,6 +1,13 @@
 # TL;DR
 
-**Build the Docker image:**
+**Pull the pre-built Docker image (fastest):**
+
+```powershell
+docker pull ghcr.io/rib1/uade-cli:latest
+docker tag ghcr.io/rib1/uade-cli:latest uade-cli
+```
+
+Or build from source:
 
 ```powershell
 cd uade-docker
@@ -160,7 +167,7 @@ docker run --rm -v "$env:USERPROFILE\Music:/music" --entrypoint /bin/sh uade-cli
 
 ```powershell
 # Create a list of URLs in urls.txt, then download all:
-docker run --rm -v "$env:USERPROFILE\Music:/music" -v "C:\path\to\urls.txt:/urls.txt" --entrypoint /bin/sh uade-cli -c "while read url; do filename=$(basename $url); curl -k -o /tmp/$filename $url && /usr/local/bin/uade123 -c -f /music/${filename%.mod}.wav /tmp/$filename; done < /urls.txt"
+docker run --rm -v "$env:USERPROFILE\Music:/music" -v "C:\path\to\urls.txt:/urls.txt" --entrypoint /bin/sh uade-cli -c 'while read -r url; do filename=$(basename "$url"); curl -k -o "/tmp/$filename" "$url" && /usr/local/bin/uade123 -c -f "/music/${filename%.mod}.wav" "/tmp/$filename"; done < /urls.txt'
 ```
 
 > **Note:** Modland's rsync server requires authentication, but their HTTP interface is open for browsing and downloading individual files.
@@ -310,7 +317,7 @@ docker run --rm -v "$env:USERPROFILE\Music:/output" --entrypoint /bin/sh uade-cl
 docker run --rm -v "$env:USERPROFILE\Music:/output" --entrypoint /bin/sh uade-cli -c "curl --fail --ftp-pasv --user 'anonymous:' -o /tmp/Project-X.lha 'ftp://malus.exotica.org.uk/pub/exotica/media/audio/UnExoticA/Game/Brimble_Allister/Project-X.lha' && cd /tmp && lha x Project-X.lha && /usr/local/bin/uade123 -c -f /output/bp.PX1.wav /tmp/Project-X/bp.PX1"
 ```
 
-_Output: `$env:USERPROFILE\Music\mod.1812sampled.wav` and  `$env:USERPROFILE\Music\bp.PX1.wav` (WAV files ready to play on Windows)_
+_Output: `$env:USERPROFILE\Music\mod.1812sampled.wav` and `$env:USERPROFILE\Music\bp.PX1.wav` (WAV files ready to play on Windows)_
 
 **Example: Extract and convert from a ZIP archive**
 
