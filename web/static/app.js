@@ -358,6 +358,9 @@ function syncUiLockState(uiLocked) {
   }
   updatePlayerSectionVisibility();
   updateMediaSessionNavigationHandlers();
+  if (!uiLocked) {
+    syncPlaybackToggleButtons();
+  }
 }
 
 function initializeFileInputAccept() {
@@ -397,7 +400,11 @@ function hasPlayableLoadedAudio() {
   if (isCastPlaybackActive && castRemotePlayer) {
     return true;
   }
-  return Boolean(audioPlayer.getAttribute("src")) && !audioPlayer.error && audioPlayer.readyState > 0;
+  return (
+    Boolean(audioPlayer.getAttribute("src")) &&
+    !audioPlayer.error &&
+    (audioPlayer.readyState > 0 || (!audioPlayer.paused && !audioPlayer.ended))
+  );
 }
 
 function isActivePlaybackPlaying() {
@@ -500,7 +507,6 @@ function syncPlaybackToggleButtons() {
 function finishButtonAction(button, originalText) {
   button.textContent = getButtonRestoreText(button, originalText);
   syncUiLockState(false);
-  syncPlaybackToggleButtons();
 }
 
 function createButtonStateText(button, text) {
@@ -689,7 +695,6 @@ function handleSuccessfulConversionPlayback(
     );
   } else {
     syncUiLockState(false);
-    syncPlaybackToggleButtons();
   }
 }
 
@@ -2791,7 +2796,6 @@ function playFile(
         // Gracefully handle autoplay rejection on mobile
         if (err && err.name === "NotAllowedError") {
           showStatus("Autoplay blocked. Tap the play icon to start.", "info");
-          syncUiLockState(false);
           if (autoplayOverlay) {
             autoplayOverlay.style.display = "flex";
             autoplayOverlay.style.pointerEvents = "auto";
@@ -2800,7 +2804,6 @@ function playFile(
         } else {
           console.error("Playback error:", err);
           showStatus("An error occurred during playback. Check console for details.", "error");
-          syncUiLockState(false);
         }
       },
     });
@@ -3269,15 +3272,8 @@ function createAutoplayOverlay() {
   overlay.addEventListener("click", () => {
     const audioPlayer = document.getElementById("audio-player");
     playLocalAudio({
-      onSuccess: () => {
-        syncUiLockState(false);
-        audioPlayer.focus(); // Set focus after user-initiated play
-      },
-      onError: (err) => {
-        console.error("Playback error:", err);
-        showStatus("An error occurred during playback. Check console for details.", "error");
-        syncUiLockState(false);
-      },
+      onSuccess: () => audioPlayer.focus(), // Set focus after user-initiated play
+      showStatusOnError: true,
     });
     overlay.style.display = "none";
     overlay.style.pointerEvents = "none"; // Disable interaction after click
