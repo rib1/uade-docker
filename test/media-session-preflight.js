@@ -231,8 +231,17 @@ module.exports = async function verifyMediaSessionNavigation(browser, url) {
       if (convertUrlRequests !== countBeforeDelayedClick) {
         throw new Error("Clicking active track while metadata is delayed must toggle pause without re-converting.");
       }
-      releaseMetadata();
+      // Clicking Play again while metadata is still pending must resume without re-converting.
       await page.click(".playlist-item.active .playlist-play-btn");
+      await page.waitForFunction(() =>
+        !window.document.getElementById("audio-player").paused &&
+        window.document.querySelector(".playlist-item.active .playlist-play-btn")
+          .textContent === "⏸ Pause",
+      null, { timeout: 5000 });
+      if (convertUrlRequests !== countBeforeDelayedClick) {
+        throw new Error("Clicking Play again while metadata is still pending must resume without re-converting.");
+      }
+      releaseMetadata();
       await expectTrack("Middle", 30);
     } finally {
       releaseMetadata();

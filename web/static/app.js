@@ -400,11 +400,7 @@ function hasPlayableLoadedAudio() {
   if (isCastPlaybackActive && castRemotePlayer) {
     return true;
   }
-  return (
-    Boolean(audioPlayer.getAttribute("src")) &&
-    !audioPlayer.error &&
-    (audioPlayer.readyState > 0 || (!audioPlayer.paused && !audioPlayer.ended))
-  );
+  return Boolean(audioPlayer.getAttribute("src")) && !audioPlayer.error;
 }
 
 function isActivePlaybackPlaying() {
