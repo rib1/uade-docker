@@ -25,7 +25,7 @@ async function verifyMotionAndStatusAnnouncements(browser) {
           window.getComputedStyle(form).transform === "none" &&
           window.getComputedStyle(submit).transform === "none"
         );
-      }, { timeout: 5000 });
+      }, null, { timeout: 5000 });
       await page.evaluate((preference) => {
         const region = window.document.getElementById("status-container");
         if (
