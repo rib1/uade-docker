@@ -60,6 +60,7 @@ param(
     [switch]$CodeQLSync,
     [switch]$MyPy,
     [switch]$Vulture,
+    [switch]$JSCPD,
     [switch]$Instructions,
     [switch]$Documentation,
     [switch]$PurgeCSS,
@@ -102,6 +103,9 @@ function Show-Usage {
     Write-Host "  -Ruff"
     Write-Host "  -MyPy"
     Write-Host "  -Vulture"
+    Write-Host ""
+    Write-Host "Cross-Language Checks:"
+    Write-Host "  -JSCPD"
     Write-Host ""
     Write-Host "Infrastructure Checks:"
     Write-Host "  -Hadolint"
@@ -157,6 +161,7 @@ $NpmQuality = Get-Content -Path $NpmQualityManifest -Raw | ConvertFrom-Json
 $ESLINT_VERSION = $NpmQuality.devDependencies.eslint
 $STYLELINT_VERSION = $NpmQuality.devDependencies.stylelint
 $HTMLHINT_VERSION = $NpmQuality.devDependencies.htmlhint
+$JSCPD_VERSION = $NpmQuality.devDependencies.jscpd
 $KNIP_VERSION = $NpmQuality.devDependencies.knip
 $PURGECSS_VERSION = $NpmQuality.devDependencies.purgecss
 $PyPins = @{}
@@ -188,6 +193,7 @@ foreach ($Required in @(
     @{ Name = "eslint"; Value = $ESLINT_VERSION },
     @{ Name = "stylelint"; Value = $STYLELINT_VERSION },
     @{ Name = "htmlhint"; Value = $HTMLHINT_VERSION },
+    @{ Name = "jscpd"; Value = $JSCPD_VERSION },
     @{ Name = "knip"; Value = $KNIP_VERSION },
     @{ Name = "purgecss"; Value = $PURGECSS_VERSION },
     @{ Name = "black"; Value = $BLACK_VERSION },
@@ -217,7 +223,7 @@ if ($Help) {
 }
 
 # Default to run all if no specific tool selected
-if (-not $ESLint -and -not $Black -and -not $Ruff -and -not $ActionLint -and -not $Gitleaks -and -not $Hadolint -and -not $Compose -and -not $ShellCheck -and -not $Yamllint -and -not $Stylelint -and -not $HTMLHint -and -not $Knip -and -not $KnipProduction -and -not $KnipProductionStrict -and -not $KnipNamespace -and -not $PlaywrightSync -and -not $NodeQualitySync -and -not $PythonSync -and -not $CodeQLSync -and -not $MyPy -and -not $Vulture -and -not $Instructions -and -not $Documentation -and -not $PurgeCSS -and -not $ModernWebGuidance) {
+if (-not $ESLint -and -not $Black -and -not $Ruff -and -not $ActionLint -and -not $Gitleaks -and -not $Hadolint -and -not $Compose -and -not $ShellCheck -and -not $Yamllint -and -not $Stylelint -and -not $HTMLHint -and -not $Knip -and -not $KnipProduction -and -not $KnipProductionStrict -and -not $KnipNamespace -and -not $PlaywrightSync -and -not $NodeQualitySync -and -not $PythonSync -and -not $CodeQLSync -and -not $MyPy -and -not $Vulture -and -not $JSCPD -and -not $Instructions -and -not $Documentation -and -not $PurgeCSS -and -not $ModernWebGuidance) {
     $ESLint = $true
     $Stylelint = $true
     $HTMLHint = $true
@@ -239,6 +245,7 @@ if (-not $ESLint -and -not $Black -and -not $Ruff -and -not $ActionLint -and -no
     $Yamllint = $true
     $MyPy = $true
     $Vulture = $true
+    $JSCPD = $true
     $Instructions = $true
     $Documentation = $true
     $PurgeCSS = $true
@@ -725,6 +732,26 @@ if ($Vulture) {
         Write-Result "Vulture" 0
     } else {
         Write-Result "Vulture" 1 $output
+    }
+}
+
+# JSCPD Code Duplication Check
+if ($JSCPD) {
+    Write-Header "JSCPD - Code Duplication Audit"
+
+    Write-Host "Running JSCPD on web/server.py and web/static/app.js..."
+
+    $output = & docker run --rm `
+        -v "${ProjectRoot}:/workspace" `
+        --workdir /workspace `
+        node:26-alpine sh -lc "npm install -g jscpd@$JSCPD_VERSION >/dev/null && jscpd --min-lines 10 --min-tokens 70 --threshold 0 --reporters consoleFull web/server.py web/static/app.js" 2>&1
+
+    $exitCode = $LASTEXITCODE
+
+    if ($exitCode -eq 0) {
+        Write-Result "JSCPD" 0
+    } else {
+        Write-Result "JSCPD" 1 $output
     }
 }
 

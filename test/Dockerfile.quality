@@ -58,6 +58,7 @@ RUN npm install -g \
     "eslint@$(node -p 'require("/tmp/quality/package.json").devDependencies.eslint')" \
     "stylelint@$(node -p 'require("/tmp/quality/package.json").devDependencies.stylelint')" \
     "htmlhint@$(node -p 'require("/tmp/quality/package.json").devDependencies.htmlhint')" \
+    "jscpd@$(node -p 'require("/tmp/quality/package.json").devDependencies.jscpd')" \
     "knip@$(node -p 'require("/tmp/quality/package.json").devDependencies.knip')" \
     "modern-web-guidance@$(node -p 'require("/tmp/quality/package.json").devDependencies["modern-web-guidance"]')" \
     "purgecss@$(node -p 'require("/tmp/quality/package.json").devDependencies.purgecss')"

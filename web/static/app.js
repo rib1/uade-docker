@@ -1226,12 +1226,7 @@ function sanitizePlaylistTrack(track) {
   };
 }
 
-function sanitizeLocalDeferredTrack(track) {
-  const moduleHash = typeof track.mh === "string" ? track.mh.trim() : "";
-  if (!moduleHash) {
-    return null;
-  }
-
+function buildSanitizedLocalTrack(track, overrides) {
   const rawName = typeof track.n === "string" ? track.n : track.name;
   const rawFormat = typeof track.f === "string" ? track.f : track.format;
 
@@ -1250,8 +1245,17 @@ function sanitizeLocalDeferredTrack(track) {
     subsongs: typeof track.ss === "number" ? track.ss : null,
     subsongDurations: Array.isArray(track.sd) ? track.sd : null,
     localFile: null,
-    moduleHash,
+    moduleHash: null,
+    ...overrides,
   };
+}
+
+function sanitizeLocalDeferredTrack(track) {
+  const moduleHash = typeof track.mh === "string" ? track.mh.trim() : "";
+  if (!moduleHash) {
+    return null;
+  }
+  return buildSanitizedLocalTrack(track, { moduleHash });
 }
 
 function sanitizeLocalCachedTrack(track) {
@@ -1259,27 +1263,12 @@ function sanitizeLocalCachedTrack(track) {
   if (!playUrl) {
     return null;
   }
-
-  const rawName = typeof track.n === "string" ? track.n : track.name;
-  const rawFormat = typeof track.f === "string" ? track.f : track.format;
-
-  return {
-    id: createPlaylistTrackId(),
-    name: typeof rawName === "string" && rawName.trim() ? rawName.trim() : "Module",
-    url: null,
-    sample_url: null,
-    format: typeof rawFormat === "string" && rawFormat.trim() ? rawFormat.trim() : "Module",
-    source: "local",
+  return buildSanitizedLocalTrack(track, {
     playUrl,
     downloadUrl: typeof track.du === "string" ? track.du.trim() : playUrl,
     audioFormat: typeof track.af === "string" ? track.af.trim() : "wav",
-    moduleFormat: typeof track.mf === "string" ? track.mf.trim() : null,
-    playerFormat: typeof track.pf === "string" ? track.pf.trim() : null,
-    subsongs: typeof track.ss === "number" ? track.ss : null,
-    subsongDurations: Array.isArray(track.sd) ? track.sd : null,
-    localFile: null,
     moduleHash: typeof track.mh === "string" && track.mh.trim() ? track.mh.trim() : null,
-  };
+  });
 }
 
 function encodeQueuePayload(queuePayload) {
@@ -1998,6 +1987,28 @@ function getLivePlaylistPlayButton(trackId, fallbackButton) {
   return items[trackIndex]?.querySelector(".playlist-play-btn") || fallbackButton;
 }
 
+function activateLocalPlaylistTrack(track, trackId) {
+  currentPlaylistTrackId = trackId;
+  currentShareableUrl = null;
+  currentShareableSampleUrl = null;
+  currentLocalTrackData = {
+    name: track.name,
+    playUrl: track.playUrl,
+    downloadUrl: track.downloadUrl,
+    audioFormat: track.audioFormat,
+    moduleFormat: track.moduleFormat,
+    playerFormat: track.playerFormat,
+    subsongs: track.subsongs,
+    subsongDurations: track.subsongDurations,
+    localFile: track.localFile,
+    moduleHash: track.moduleHash,
+    originalLocalName: track.originalLocalName || null,
+    originalLocalSize: track.originalLocalSize ?? null,
+    originalLocalType: track.originalLocalType || "",
+  };
+  updateShareButton(false);
+}
+
 async function playCachedLocalTrack(track, trackId, button) {
   syncUiLockState(true);
   const originalBtnText = showButtonLoadingAndGetOriginal(button);
@@ -2053,25 +2064,7 @@ async function playCachedLocalTrack(track, trackId, button) {
     return;
   }
 
-  currentPlaylistTrackId = trackId;
-  currentShareableUrl = null;
-  currentShareableSampleUrl = null;
-  currentLocalTrackData = {
-    name: track.name,
-    playUrl: track.playUrl,
-    downloadUrl: track.downloadUrl,
-    audioFormat: track.audioFormat,
-    moduleFormat: track.moduleFormat,
-    playerFormat: track.playerFormat,
-    subsongs: track.subsongs,
-    subsongDurations: track.subsongDurations,
-    localFile: track.localFile,
-    moduleHash: track.moduleHash,
-    originalLocalName: track.originalLocalName || null,
-    originalLocalSize: track.originalLocalSize ?? null,
-    originalLocalType: track.originalLocalType || "",
-  };
-  updateShareButton(false);
+  activateLocalPlaylistTrack(track, trackId);
   showStatus(`✓ ${track.name} loaded from conversion cache and ready to play`, "success");
   playFile(
     null,
@@ -2123,25 +2116,7 @@ async function playDeferredLocalTrack(
     track.subsongs = data.subsongs;
     track.subsongDurations = data.subsong_durations || [];
 
-    currentPlaylistTrackId = trackId;
-    currentShareableUrl = null;
-    currentShareableSampleUrl = null;
-    currentLocalTrackData = {
-      name: track.name,
-      playUrl: track.playUrl,
-      downloadUrl: track.downloadUrl,
-      audioFormat: track.audioFormat,
-      moduleFormat: track.moduleFormat,
-      playerFormat: track.playerFormat,
-      subsongs: track.subsongs,
-      subsongDurations: track.subsongDurations,
-      localFile: track.localFile,
-      moduleHash: track.moduleHash,
-      originalLocalName: track.originalLocalName || null,
-      originalLocalSize: track.originalLocalSize ?? null,
-      originalLocalType: track.originalLocalType || "",
-    };
-    updateShareButton(false);
+    activateLocalPlaylistTrack(track, trackId);
     renderPlaylist();
   };
 
