@@ -65,7 +65,20 @@ module.exports = async function verifyMediaSessionNavigation(browser, url) {
         }
       });
     });
-    await page.route("**/convert-url", (route) => {
+    let convertUrlRequests = 0;
+    let delayedConvertUrl = null;
+    let failNextConvertUrl = false;
+    await page.route("**/convert-url", async (route) => {
+      convertUrlRequests += 1;
+      if (delayedConvertUrl) {
+        const convertGate = delayedConvertUrl;
+        delayedConvertUrl = null;
+        await convertGate;
+      }
+      if (failNextConvertUrl) {
+        failNextConvertUrl = false;
+        return route.fulfill({ status: 500, json: { error: "Simulated conversion error" } });
+      }
       const name = new URL(route.request().postDataJSON().url).pathname.split("/").pop();
       return route.fulfill({ json: {
         success: true, file_id: name, module_name: name, subsongs: 3,
@@ -99,8 +112,10 @@ module.exports = async function verifyMediaSessionNavigation(browser, url) {
           await addButton.textContent() !== originalText || !await addButton.isEnabled()) {
         throw new Error(`The ${source} Add To Queue button must stop spinning and restore its label after autoplay.`);
       }
-      if (await page.locator(".playlist-play-btn").textContent() !== "Play") {
-        throw new Error("The queue Play button must not inherit the Add To Queue label.");
+      const queuePlayBtn = page.locator(".playlist-play-btn");
+      if (await queuePlayBtn.textContent() !== "⏸ Pause" ||
+          await queuePlayBtn.getAttribute("aria-pressed") !== "true") {
+        throw new Error("The active queue Play button must show the Pause toggle while playing.");
       }
       await page.reload({ waitUntil: "networkidle" });
     }
@@ -127,7 +142,7 @@ module.exports = async function verifyMediaSessionNavigation(browser, url) {
         window.document.getElementById("audio-player").seekable.length > 0 &&
         Math.abs(window.document.getElementById("audio-player").currentTime - expected.position) < 2,
       { name, position }, { timeout: 5000 });
-      // The UI stays locked for two seconds after playback has already started.
+      // Ensure the UI has unlocked after playback starts.
       await page.waitForFunction(() => !window.document.getElementById("url-submit").disabled,
         null, { timeout: 5000 });
     };
@@ -195,7 +210,7 @@ module.exports = async function verifyMediaSessionNavigation(browser, url) {
     await page.click("#playlist-next-btn");
     await expectTrack("Last");
 
-    console.log("Checking same-track HTML replay before delayed metadata arrives");
+    console.log("Checking same-track Pause toggle before delayed metadata arrives");
     let releaseMetadata;
     delayedMiddleAudio = new Promise((resolve) => { releaseMetadata = resolve; });
     try {
@@ -203,17 +218,84 @@ module.exports = async function verifyMediaSessionNavigation(browser, url) {
       await page.waitForFunction(() =>
         window.document.getElementById("current-track").textContent.startsWith("Middle") &&
         window.document.getElementById("audio-player").readyState === 0 &&
+        !window.document.getElementById("audio-player").paused &&
         !window.document.getElementById("url-submit").disabled,
       null, { timeout: 5000 });
+      const countBeforeDelayedClick = convertUrlRequests;
       await page.click(".playlist-item.active .playlist-play-btn");
       await page.waitForFunction(() =>
+        window.document.getElementById("audio-player").paused &&
         window.document.querySelector(".playlist-item.active .playlist-play-btn")
-          .textContent.includes("Playing"),
+          .textContent === "Play",
       null, { timeout: 5000 });
+      if (convertUrlRequests !== countBeforeDelayedClick) {
+        throw new Error("Clicking active track while metadata is delayed must toggle pause without re-converting.");
+      }
       releaseMetadata();
-      await expectTrack("Middle");
+      await page.click(".playlist-item.active .playlist-play-btn");
+      await expectTrack("Middle", 30);
     } finally {
       releaseMetadata();
+    }
+
+    console.log("Checking paused active track syncs button after another conversion fails");
+    let releaseFailedConvert;
+    try {
+      delayedConvertUrl = new Promise((resolve) => { releaseFailedConvert = resolve; });
+      failNextConvertUrl = true;
+      await page.click("#playlist-next-btn");
+      await page.waitForFunction(() => window.document.getElementById("url-submit").disabled,
+        null, { timeout: 5000 });
+      await page.evaluate(() => { window.document.getElementById("audio-player").pause(); });
+      releaseFailedConvert();
+      await page.waitForFunction(() =>
+        !window.document.getElementById("url-submit").disabled &&
+        window.document.querySelector(".playlist-item.active .playlist-play-btn").textContent === "Play" &&
+        window.document.querySelector(".playlist-item.active .playlist-play-btn").getAttribute("aria-pressed") === "false",
+      null, { timeout: 5000 });
+    } finally {
+      if (releaseFailedConvert) {
+        releaseFailedConvert();
+      }
+    }
+
+    console.log("Checking late play() rejection does not unlock an in-flight conversion");
+    let releaseSecondConvert;
+    try {
+      await page.evaluate(() => {
+        const player = window.document.getElementById("audio-player");
+        const nativePlay = player.play.bind(player);
+        player.play = () => {
+          player.play = nativePlay;
+          return new Promise((_, reject) => {
+            window.__rejectPendingPlay = reject;
+          });
+        };
+      });
+      await page.click("#playlist-next-btn");
+      await page.waitForFunction(() =>
+        window.document.getElementById("current-track").textContent.startsWith("Last") &&
+        typeof window.__rejectPendingPlay === "function" &&
+        !window.document.getElementById("url-submit").disabled,
+      null, { timeout: 5000 });
+      delayedConvertUrl = new Promise((resolve) => { releaseSecondConvert = resolve; });
+      await page.click("#playlist-prev-btn");
+      await page.waitForFunction(() => window.document.getElementById("url-submit").disabled,
+        null, { timeout: 5000 });
+      await page.evaluate(() => {
+        window.__rejectPendingPlay(new Error("late play failure"));
+        delete window.__rejectPendingPlay;
+      });
+      await page.waitForTimeout(50);
+      if (!await page.locator("#url-submit").isDisabled()) {
+        throw new Error("A late play() rejection must not unlock a newer in-flight conversion.");
+      }
+      releaseSecondConvert();
+      await expectTrack("Middle");
+    } finally {
+      if (releaseSecondConvert) {
+        releaseSecondConvert();
+      }
     }
     await page.click("#playlist-next-btn");
     await expectTrack("Last");

@@ -53,12 +53,22 @@ module.exports = async function verifyQueueButtonLayout(browser, url) {
           if (button.getAttribute("aria-label") !== originalLabel) {
             failuresFound.push("failure: original action name was not restored");
           }
-          window.resetButtonAfterDelay(button, "Play", 0);
-          if (button.getAttribute("aria-label") !== "Playing Lizardking - Doskpop" ||
+          window.setPlayToggleButtonState(button, {
+            isPlaying: true,
+            name: "Lizardking - Doskpop",
+            idleText: "Play",
+          });
+          if (button.getAttribute("aria-label") !== "Pause Lizardking - Doskpop" ||
+              button.getAttribute("aria-pressed") !== "true" ||
               (window.getComputedStyle(button.querySelector(".button-state-text")).display === "none") !== mobile) {
             failuresFound.push("playing: feedback visibility or accessible name is incorrect");
           }
           checkBounds("playing");
+          window.setPlayToggleButtonState(button, {
+            isPlaying: false,
+            name: "Lizardking - Doskpop",
+            idleText: "Play",
+          });
           window.document.getElementById("playlist-share-btn").textContent = "✓ Copied!";
           checkBounds("copied");
           const outsideQueue = window.document.getElementById("url-submit");
@@ -75,6 +85,7 @@ module.exports = async function verifyQueueButtonLayout(browser, url) {
           const button = window.document.querySelector(".playlist-play-btn");
           return button.textContent === "Play" &&
             button.getAttribute("aria-label") === "Play Lizardking - Doskpop" &&
+            button.getAttribute("aria-pressed") === "false" &&
             !button.hasAttribute("data-default-aria-label");
         }, null, { timeout: 5000 });
       }

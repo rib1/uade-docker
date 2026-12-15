@@ -19,7 +19,7 @@ RUN apk add --no-cache \
     findutils=~4.11.0 \
     coreutils=~9.11 \
     libatomic=~15.2.0 \
-    curl=~8.23 \
+    curl=~8.24 \
     docker-cli=~29.10 \
     && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx

@@ -13,6 +13,7 @@ let currentPlayableTrackFormat = null;
 let currentLocalTrackData = null;
 let playlistTracks = [];
 let currentPlaylistTrackId = null;
+let currentExampleUrl = null;
 let isPlaylistPanelOpen = false;
 let isUiLocked = false;
 const SAVED_QUEUE_STORAGE_KEY = "uade.savedQueue.v1";
@@ -188,6 +189,7 @@ document.addEventListener("DOMContentLoaded", () => {
       navigator.mediaSession.playbackState = "playing";
       updateMediaSessionNavigationHandlers();
     }
+    syncPlaybackToggleButtons();
   });
 
   audioPlayer.addEventListener("pause", () => {
@@ -195,9 +197,13 @@ document.addEventListener("DOMContentLoaded", () => {
       navigator.mediaSession.playbackState = "paused";
       updateMediaSessionNavigationHandlers();
     }
+    syncPlaybackToggleButtons();
   });
 
-  audioPlayer.addEventListener("ended", handlePlaylistEnded);
+  audioPlayer.addEventListener("ended", () => {
+    syncPlaybackToggleButtons();
+    handlePlaylistEnded();
+  });
 
   restoreSavedOrSharedQueue();
   renderPlaylist();
@@ -352,6 +358,9 @@ function syncUiLockState(uiLocked) {
   }
   updatePlayerSectionVisibility();
   updateMediaSessionNavigationHandlers();
+  if (!uiLocked) {
+    syncPlaybackToggleButtons();
+  }
 }
 
 function initializeFileInputAccept() {
@@ -384,15 +393,120 @@ function getButtonRestoreText(button, originalText) {
   return originalText;
 }
 
+function hasPlayableLoadedAudio() {
+  if (!currentPlayUrl) {
+    return false;
+  }
+  if (isCastPlaybackActive && castRemotePlayer) {
+    return true;
+  }
+  return (
+    Boolean(audioPlayer.getAttribute("src")) &&
+    !audioPlayer.error &&
+    (audioPlayer.readyState > 0 || (!audioPlayer.paused && !audioPlayer.ended))
+  );
+}
+
+function isActivePlaybackPlaying() {
+  if (!currentPlayUrl) {
+    return false;
+  }
+  if (isCastPlaybackActive && castRemotePlayer) {
+    return !castRemotePlayer.isPaused && castRemotePlayer.playerState !== "IDLE";
+  }
+  return Boolean(audioPlayer.getAttribute("src")) && !audioPlayer.error && !audioPlayer.paused && !audioPlayer.ended;
+}
+
+function playLocalAudio({ onSuccess, onError, showStatusOnError = false } = {}) {
+  const loadId = playbackLoadId;
+  const isCurrent = () => playbackLoadId === loadId && !isCastPlaybackActive;
+  return audioPlayer.play().then(() => {
+    if (isCurrent() && onSuccess) {
+      onSuccess();
+    }
+  }).catch((err) => {
+    if ((err && err.name === "AbortError") || !isCurrent()) {
+      return;
+    }
+    if (onError) {
+      onError(err);
+      return;
+    }
+    console.error("Playback error:", err);
+    if (showStatusOnError) {
+      showStatus("An error occurred during playback. Check console for details.", "error");
+    }
+  });
+}
+
+function toggleActivePlayback() {
+  if (!hasPlayableLoadedAudio()) {
+    return;
+  }
+  if (isCastPlaybackActive && castRemotePlayerController) {
+    castRemotePlayerController.playOrPause();
+    syncPlaybackToggleButtons();
+    return;
+  }
+  if (!audioPlayer.paused && !audioPlayer.ended) {
+    audioPlayer.pause();
+    return;
+  }
+  playLocalAudio({ showStatusOnError: true });
+}
+
+function setPlayToggleButtonState(button, { isPlaying, name, idleText }) {
+  if (isPlaying) {
+    button.replaceChildren(document.createTextNode("⏸"), createButtonStateText(button, "Pause"));
+    button.setAttribute("aria-label", `Pause ${name}`);
+    button.setAttribute("aria-pressed", "true");
+    return;
+  }
+  button.textContent = idleText;
+  button.setAttribute("aria-label", `Play ${name}`);
+  button.setAttribute("aria-pressed", "false");
+  delete button.dataset.defaultAriaLabel;
+}
+
+function syncPlaybackToggleButtons() {
+  if (isUiLocked) {
+    return;
+  }
+  const playing = isActivePlaybackPlaying();
+  const hasAudio = Boolean(currentPlayUrl);
+
+  for (const card of examplesGrid?.querySelectorAll(".example-card") ?? []) {
+    const playBtn = card.querySelector(".play-btn");
+    if (!playBtn) {
+      continue;
+    }
+    setPlayToggleButtonState(playBtn, {
+      isPlaying: playing && hasAudio && !currentPlaylistTrackId && card.dataset.url === currentExampleUrl,
+      name: playBtn.dataset.exampleName || card.querySelector("h3")?.textContent || "example",
+      idleText: playBtn.dataset.defaultText || "▶ Play",
+    });
+  }
+
+  for (const item of playlistList?.querySelectorAll(".playlist-item") ?? []) {
+    const playBtn = item.querySelector(".playlist-play-btn");
+    if (!playBtn) {
+      continue;
+    }
+    setPlayToggleButtonState(playBtn, {
+      isPlaying: playing && hasAudio && item.classList.contains("active"),
+      name: playBtn.dataset.trackName || "track",
+      idleText: "Play",
+    });
+  }
+}
+
 /**
- * Shows '✓ Playing' on the button, then resets its HTML after a delay and unlocks the UI.
+ * Restores a button after conversion/load completes, unlocks the UI immediately,
+ * and syncs active Play/Pause buttons to real playback state.
  */
-function resetButtonAfterDelay(button, originalText, delay = 2000) {
-  button.replaceChildren(document.createTextNode("✓"), createButtonStateText(button, "Playing"));
-  setTimeout(() => {
-    button.textContent = getButtonRestoreText(button, originalText);
-    syncUiLockState(false);
-  }, delay);
+function finishButtonAction(button, originalText) {
+  button.textContent = getButtonRestoreText(button, originalText);
+  syncUiLockState(false);
 }
 
 function createButtonStateText(button, text) {
@@ -575,10 +689,12 @@ function handleSuccessfulConversionPlayback(
   onSuccessCallback(data);
 
   if (button && originalBtnText !== null) {
-    resetButtonAfterDelay(
+    finishButtonAction(
       getLivePlaylistPlayButton(activePlaylistTrackId, button),
       originalBtnText,
     );
+  } else {
+    syncUiLockState(false);
   }
 }
 
@@ -1555,6 +1671,10 @@ function setupExampleButtons() {
     };
     const playBtn = card.querySelector(".play-btn");
     const addBtn = card.querySelector(".add-playlist-btn");
+    playBtn.dataset.defaultText = playBtn.textContent.trim();
+    playBtn.dataset.exampleName = example.name;
+    playBtn.setAttribute("aria-label", `Play ${example.name}`);
+    playBtn.setAttribute("aria-pressed", "false");
     playBtn.addEventListener("click", () => handleExamplePlay(example, playBtn));
     addBtn.addEventListener("click", () => handleExampleAddToPlaylist(example, addBtn));
   }
@@ -1562,6 +1682,16 @@ function setupExampleButtons() {
 
 // Play Example
 async function handleExamplePlay(example, button) {
+  if (
+    !isUiLocked &&
+    currentExampleUrl === example.url &&
+    !currentPlaylistTrackId &&
+    hasPlayableLoadedAudio()
+  ) {
+    toggleActivePlayback();
+    return;
+  }
+
   const payload = {
     url: example.url,
   };
@@ -1587,7 +1717,10 @@ async function handleExamplePlay(example, button) {
       currentShareableSampleUrl = example.sample_url || null;
       // Show share button after successful example conversion
       updateShareButton(true);
-    }
+    },
+    {
+      playFileOptions: { exampleUrl: example.url },
+    },
   );
 }
 
@@ -1752,7 +1885,9 @@ function renderPlaylistTrackItem(track, index) {
   playBtn.type = "button";
   playBtn.className = "btn btn-secondary btn-small playlist-play-btn";
   playBtn.textContent = "Play";
+  playBtn.dataset.trackName = track.name;
   playBtn.setAttribute("aria-label", `Play ${track.name}`);
+  playBtn.setAttribute("aria-pressed", "false");
   playBtn.disabled = isUiLocked;
   playBtn.addEventListener("click", () => playPlaylistTrack(track.id, playBtn));
   actions.appendChild(playBtn);
@@ -1816,6 +1951,7 @@ function renderPlaylist() {
   updatePrimaryPlayerActions();
   updatePlaylistMobileLabels();
   updateMediaSessionNavigationHandlers();
+  syncPlaybackToggleButtons();
 }
 
 function updatePlaylistMobileLabels() {
@@ -1950,7 +2086,7 @@ async function playCachedLocalTrack(track, trackId, button) {
     { preservePlaylistSelection: true },
   );
   renderPlaylist();
-  resetButtonAfterDelay(getLivePlaylistPlayButton(trackId, button), originalBtnText);
+  finishButtonAction(getLivePlaylistPlayButton(trackId, button), originalBtnText);
 }
 
 async function playDeferredLocalTrack(
@@ -2112,6 +2248,16 @@ async function playPlaylistTrack(trackId, button) {
     return;
   }
 
+  if (
+    !isUiLocked &&
+    trackId === currentPlaylistTrackId &&
+    hasPlayableLoadedAudio() &&
+    button?.classList.contains("playlist-play-btn")
+  ) {
+    toggleActivePlayback();
+    return;
+  }
+
   if (!button || !button.parentNode) {
     const trackIndex = playlistTracks.indexOf(track);
     const items = playlistList.querySelectorAll(".playlist-item");
@@ -2216,6 +2362,7 @@ function syncCastPlayerControlsUi() {
   }
   castPlayerControls.hidden = !showCastControls;
   if (!showCastControls) {
+    syncPlaybackToggleButtons();
     return;
   }
 
@@ -2258,6 +2405,7 @@ function syncCastPlayerControlsUi() {
     castVolumeSlider.value = String(volumePct);
     castVolumeSlider.disabled = !castRemotePlayer.canControlVolume;
   }
+  syncPlaybackToggleButtons();
 }
 
 function updateCastButtonUi() {
@@ -2559,11 +2707,12 @@ function playFile(
   moduleFormat,
   subsongs = "1",
   subsongDurations = [],
-  { preservePlaylistSelection = false } = {},
+  { preservePlaylistSelection = false, exampleUrl = null } = {},
 ) {
   playbackLoadId += 1;
   currentDownloadUrl = downloadUrl;
   currentPlayUrl = playUrl;
+  currentExampleUrl = preservePlaylistSelection ? null : exampleUrl;
   currentAudioFormat = audioFormat || "wav";
   currentPlayableTrackName = moduleName || "Module";
   currentCastTrackTitle = moduleName || "Amiga Module";
@@ -2641,32 +2790,22 @@ function playFile(
   };
 
   const startLocalPlayback = () => {
-    const loadId = playbackLoadId;
-    const isCurrentLocalPlayback = () => playbackLoadId === loadId && !isCastPlaybackActive;
-    audioPlayer.play().then(() => {
-      // On successful autoplay, set focus to audio player for keyboard control
-      if (isCurrentLocalPlayback()) {
-        audioPlayer.focus();
-      }
-    }).catch((err) => {
-      if ((err && err.name === "AbortError") || !isCurrentLocalPlayback()) {
-        // Benign interruption from pause(), Cast handoff, or switching tracks.
-        return;
-      }
-      // Gracefully handle autoplay rejection on mobile
-      if (err && err.name === "NotAllowedError") {
-        showStatus("Autoplay blocked. Tap the play icon to start.", "info");
-        syncUiLockState(false);
-        if (autoplayOverlay) {
-          autoplayOverlay.style.display = "flex";
-          autoplayOverlay.style.pointerEvents = "auto";
+    playLocalAudio({
+      onSuccess: () => audioPlayer.focus(),
+      onError: (err) => {
+        // Gracefully handle autoplay rejection on mobile
+        if (err && err.name === "NotAllowedError") {
+          showStatus("Autoplay blocked. Tap the play icon to start.", "info");
+          if (autoplayOverlay) {
+            autoplayOverlay.style.display = "flex";
+            autoplayOverlay.style.pointerEvents = "auto";
+          }
+          console.warn("Autoplay was prevented by browser policy.");
+        } else {
+          console.error("Playback error:", err);
+          showStatus("An error occurred during playback. Check console for details.", "error");
         }
-        console.warn("Autoplay was prevented by browser policy.");
-      } else {
-        console.error("Playback error:", err);
-        showStatus("An error occurred during playback. Check console for details.", "error");
-        syncUiLockState(false);
-      }
+      },
     });
   };
 
@@ -2797,11 +2936,7 @@ function updateMediaSessionNavigationHandlers() {
       }
       return;
     }
-    audioPlayer.play().catch((err) => {
-      if (err && err.name !== "AbortError") {
-        console.error("Playback error:", err);
-      }
-    });
+    playLocalAudio();
   });
   navigator.mediaSession.setActionHandler("pause", () => {
     if (isCastConnected && isCastPlaybackActive && castRemotePlayer && castRemotePlayerController) {
@@ -2914,11 +3049,7 @@ function jumpToSubsong(startTime) {
     audioPlayer.currentTime = startTime;
     updateCurrentSubsongIndex();
     if (audioPlayer.paused) {
-      audioPlayer.play().catch((err) => {
-        if (err && err.name !== "AbortError") {
-          console.error("Playback error:", err);
-        }
-      });
+      playLocalAudio();
     }
   }
 }
@@ -3140,21 +3271,9 @@ function createAutoplayOverlay() {
 
   overlay.addEventListener("click", () => {
     const audioPlayer = document.getElementById("audio-player");
-    const loadId = playbackLoadId;
-    const isCurrentLocalPlayback = () => playbackLoadId === loadId && !isCastPlaybackActive;
-    audioPlayer.play().then(() => {
-      if (!isCurrentLocalPlayback()) {
-        return;
-      }
-      syncUiLockState(false);
-      audioPlayer.focus(); // Set focus after user-initiated play
-    }).catch((err) => {
-      if ((err && err.name === "AbortError") || !isCurrentLocalPlayback()) {
-        return;
-      }
-      console.error("Playback error:", err);
-      showStatus("An error occurred during playback. Check console for details.", "error");
-      syncUiLockState(false);
+    playLocalAudio({
+      onSuccess: () => audioPlayer.focus(), // Set focus after user-initiated play
+      showStatusOnError: true,
     });
     overlay.style.display = "none";
     overlay.style.pointerEvents = "none"; // Disable interaction after click
