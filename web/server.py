@@ -1960,51 +1960,104 @@ def summarize_cache_debug_times():
     }
 
 
-def compress_to_flac(wav_path, flac_path):
-    """Compress WAV to FLAC format"""
-    # Use a temporary file for UADE output to ensure atomic write
-    temp_flac_output_path = flac_path.with_name(f"{flac_path.name}.{new_unique_id()}.tmp")
-    flac_started_at = time.perf_counter()
-    try:
-        # Prevent division by zero if wav file is empty
-        if wav_path.stat().st_size == 0:
-            logger.warning(f"FLAC compression skipped: Input WAV file is empty: {wav_path}")
-            return False
+def _record_flac_compression_count(flac_path: Path) -> None:
+    """Increment test-only per-track FLAC compression counter when test features are enabled."""
+    if is_test_features_enabled():
+        with FLAC_COMPRESSION_COUNTS_LOCK:
+            FLAC_COMPRESSION_COUNTS[flac_path.stem] = (
+                FLAC_COMPRESSION_COUNTS.get(flac_path.stem, 0) + 1
+            )
 
-        cmd = [
+
+def _render_uade_to_flac_pipe(
+    input_path: Path, flac_path: Path, stderr_log_path: Path
+) -> str | None:
+    """Stream UADE WAV output directly into FLAC without writing a temporary WAV file.
+
+    Returns None on success or an error message string on failure.
+    """
+    temp_flac_output_path = flac_path.with_name(f"{flac_path.name}.{new_unique_id()}.tmp")
+    pipe_started_at = time.perf_counter()
+    uade_proc = None
+    flac_proc = None
+    try:
+        uade_cmd = [UADE123_BIN, "-c", "-f", "-", str(input_path)]
+        flac_cmd = [
             FLAC_BIN,
             "-5",
             "--silent",
             "-f",
+            "--ignore-chunk-sizes",
             "-o",
             str(temp_flac_output_path),
-            str(wav_path),
+            "-",
         ]
-        result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
-            cmd, capture_output=True, text=True, check=False, timeout=60
-        )
-
-        if result.returncode == 0 and temp_flac_output_path.exists():
-            Path.replace(temp_flac_output_path, flac_path)
-            logger.info(f"Atomically moved {temp_flac_output_path} to {flac_path}")
-            logger.info(
-                f"Compressed to FLAC: {wav_path} -> {flac_path} "
-                f"({flac_path.stat().st_size / wav_path.stat().st_size:.1%} of original)"
+        with Path(stderr_log_path).open("wb") as stderr_log:
+            uade_proc = subprocess.Popen(  # ruff:ignore[subprocess-without-shell-equals-true]
+                uade_cmd,
+                stdout=subprocess.PIPE,
+                stderr=stderr_log,
             )
-            if is_test_features_enabled():
-                with FLAC_COMPRESSION_COUNTS_LOCK:
-                    FLAC_COMPRESSION_COUNTS[flac_path.stem] = (
-                        FLAC_COMPRESSION_COUNTS.get(flac_path.stem, 0) + 1
-                    )
-            _log_duration("FLAC compression", flac_started_at, output=flac_path.name)
-            return True
-        logger.error(f"FLAC compression failed: {result.stderr}")
-        return False
-    except Exception:
-        logger.exception("FLAC compression exception")
-        return False
+            try:
+                flac_proc = subprocess.Popen(  # ruff:ignore[subprocess-without-shell-equals-true]
+                    flac_cmd,
+                    stdin=uade_proc.stdout,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                )
+            finally:
+                if uade_proc.stdout is not None:
+                    uade_proc.stdout.close()
+
+            deadline = time.monotonic() + CONVERSION_TIMEOUT_SECONDS
+            _, flac_stderr = flac_proc.communicate(timeout=CONVERSION_TIMEOUT_SECONDS)
+            remaining = max(0.1, deadline - time.monotonic())
+            uade_rc = uade_proc.wait(timeout=remaining)
+
+        if (
+            uade_rc == 0
+            and flac_proc.returncode == 0
+            and temp_flac_output_path.exists()
+            and temp_flac_output_path.stat().st_size > 0
+        ):
+            Path.replace(temp_flac_output_path, flac_path)
+            _record_flac_compression_count(flac_path)
+            _log_duration(
+                "UADE->FLAC pipe render",
+                pipe_started_at,
+                input=input_path.name,
+                output=flac_path.name,
+            )
+            return None
+
+        if uade_rc != 0 and flac_proc.returncode == 0:
+            stderr_output = _read_text_file(stderr_log_path, tail_bytes=8192)
+            logger.error(f"UADE error: {stderr_output}")
+            return f"Conversion failed: {stderr_output}"
+
+        flac_err_text = (flac_stderr or b"").decode("utf-8", errors="replace").strip()
+        logger.error(
+            "UADE->FLAC pipe failed (uade_rc=%s, flac_rc=%s, flac_stderr=%s)",
+            uade_rc,
+            flac_proc.returncode,
+            flac_err_text,
+        )
+        return f"FLAC compression failed: {flac_err_text or 'empty output'}"
+    except subprocess.TimeoutExpired:
+        for proc in (uade_proc, flac_proc):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        raise
+    except OSError as exc:
+        logger.error("UADE->FLAC pipe error: %s", exc)
+        for proc in (uade_proc, flac_proc):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        return "Audio conversion failed due to an internal I/O error"
     finally:
-        temp_flac_output_path.unlink(missing_ok=True)  # Clean up temp file
+        temp_flac_output_path.unlink(missing_ok=True)
 
 
 def _normalise_archive_member(name):
@@ -2340,17 +2393,16 @@ def save_to_cache(cache_hash, file, ext):
     update_cache_access_record(cache_hash, force=True)
 
 
-def fetch_cached_file(cache_hash, *, prefer_flac=False, load_metadata=True):
+def fetch_cached_file(cache_hash, *, load_metadata=True):
     """
-    Check if a converted file exists in remote cache (WAV or FLAC).
+    Check if a converted FLAC file exists in remote cache.
     If found, copy to local and return local path with metadata.
 
     Returns:
         tuple: (cache_file_path, metadata) where metadata contains subsongs and
                subsong_durations, or (None, None) if not found
     """
-    # Fetch one format; playback handles FLAC/WAV fallback.
-    ext = ".flac" if prefer_flac else ".wav"
+    ext = ".flac"
     cache_file_remote = f"{root_cache}/{cache_hash}{ext}"
     cache_file_local = CONVERTED_DIR / f"{cache_hash}{ext}"
     temp_file_local = cache_file_local.with_name(f"{cache_file_local.name}.{new_unique_id()}.tmp")
@@ -2899,7 +2951,6 @@ def _cached_conversion_result(
     """Return a cached conversion result when the remote/local cache already has the artifact."""
     cached_file, metadata = fetch_cached_file(
         cache_hash,
-        prefer_flac=True,
         load_metadata=cached_metadata is None,
     )
     if not (cached_file and cached_file.exists()):
@@ -3072,6 +3123,17 @@ def _resolve_inflight_conversion(
 
 
 @contextmanager
+def _acquire_conversion_lock(lock_path):
+    """Acquire the shared per-hash conversion lock and release it automatically."""
+    _lock_touch_exclusive(lock_path)
+    try:
+        _write_lock_metadata(lock_path)
+        yield
+    finally:
+        _lock_unlink(lock_path)
+
+
+@contextmanager
 def _acquire_conversion_semaphore(cache_hash, *, timeout_seconds):
     """Acquire the global conversion semaphore with timing and automatic release."""
     semaphore_wait_started_at = time.perf_counter()
@@ -3096,7 +3158,7 @@ def process_audio_conversion(
     _retried_missing_input=False,
 ):
     """
-    Convert a module to canonical FLAC, retaining WAV if compression fails.
+    Convert a module directly to canonical FLAC via a UADE -> FLAC pipe.
 
     This function participates in both a global conversion semaphore and a
     per-hash file lock. The semaphore caps heavy UADE/FLAC work at
@@ -3126,7 +3188,7 @@ def process_audio_conversion(
     cache_hash = None
 
     overall_started_at = time.perf_counter()
-    try:  # ruff:ignore[too-many-statements-in-try-clause] - central conversion failure boundary
+    try:
         input_path = Path(input_path)
         if not input_path.exists() and not _wait_for_managed_file(input_path):
             return _conversion_failure("File not found: source module not available yet")
@@ -3158,13 +3220,9 @@ def process_audio_conversion(
                 cache_hash=cache_hash,
             )
 
-        output_path = CONVERTED_DIR / f"{cache_hash}.wav"
+        flac_output = CONVERTED_DIR / f"{cache_hash}.flac"
         lock_path = get_conversion_lock_path(cache_hash)
-        # Use a temporary file for UADE output to ensure atomic write
-        temp_uade_output_path = output_path.with_name(f"{output_path.name}.{new_unique_id()}.tmp")
-        stderr_log_path = temp_uade_output_path.with_suffix(
-            f"{temp_uade_output_path.suffix}.stderr"
-        )
+        stderr_log_path = flac_output.with_name(f"{flac_output.name}.{new_unique_id()}.stderr")
 
         # Check remote cache first (before acquiring lock)
         cached_result = _cached_conversion_result(
@@ -3189,139 +3247,91 @@ def process_audio_conversion(
         if inflight_result:
             return inflight_result
 
-        conversion_lock_acquired = False
         try:
-            _lock_touch_exclusive(lock_path)
-            conversion_lock_acquired = True
-            _write_lock_metadata(lock_path)
-
-            cached_result = _cached_conversion_result(
-                cache_hash,
-                player_format=metadata.player_format,
-                module_name=metadata.module_name,
-                module_format=metadata.module_format,
-                subsongs=metadata.subsongs,
-            )
-            if cached_result:
-                return cached_result
-
-            with _acquire_conversion_semaphore(
-                cache_hash, timeout_seconds=CONVERSION_TIMEOUT_SECONDS
-            ) as semaphore_acquired:
-                if not semaphore_acquired:
-                    return _conversion_failure(
-                        "Timeout waiting for global conversion slot.",
-                        player_format=metadata.player_format,
-                        module_name=metadata.module_name,
-                        module_format=metadata.module_format,
-                        subsongs=metadata.subsongs,
-                        cache_hash=cache_hash,
-                    )
-
-                cmd = [
-                    UADE123_BIN,
-                    "-c",
-                    "-f",
-                    str(temp_uade_output_path),
-                    str(input_path),
-                ]  # Headless mode
-
-                uade_started_at = time.perf_counter()
-                with Path(stderr_log_path).open("wb") as stderr_log:
-                    result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
-                        cmd,
-                        stdout=subprocess.DEVNULL,
-                        stderr=stderr_log,
-                        check=False,
-                        timeout=CONVERSION_TIMEOUT_SECONDS,
-                    )
-                _log_duration("UADE audio render", uade_started_at, input=input_path.name)
-
-                if result.returncode != 0:
-                    stderr_output = _read_text_file(stderr_log_path, tail_bytes=8192)
-                    logger.error(f"UADE error: {stderr_output}")
-                    return _conversion_failure(
-                        f"Conversion failed: {stderr_output}",
-                        player_format=metadata.player_format,
-                        module_name=metadata.module_name,
-                        module_format=metadata.module_format,
-                        subsongs=metadata.subsongs,
-                        cache_hash=cache_hash,
-                    )
-
-            Path.replace(temp_uade_output_path, output_path)
-            logger.info(f"Atomically moved {temp_uade_output_path} to {output_path}")
-
-            if not output_path.exists():
-                return _conversion_failure(
-                    "Conversion failed: Output file not created",
+            with _acquire_conversion_lock(lock_path):
+                cached_result = _cached_conversion_result(
+                    cache_hash,
                     player_format=metadata.player_format,
                     module_name=metadata.module_name,
                     module_format=metadata.module_format,
                     subsongs=metadata.subsongs,
+                )
+                if cached_result:
+                    return cached_result
+
+                with _acquire_conversion_semaphore(
+                    cache_hash, timeout_seconds=CONVERSION_TIMEOUT_SECONDS
+                ) as semaphore_acquired:
+                    if not semaphore_acquired:
+                        return _conversion_failure(
+                            "Timeout waiting for global conversion slot.",
+                            player_format=metadata.player_format,
+                            module_name=metadata.module_name,
+                            module_format=metadata.module_format,
+                            subsongs=metadata.subsongs,
+                            cache_hash=cache_hash,
+                        )
+
+                    render_error = _render_uade_to_flac_pipe(
+                        input_path, flac_output, stderr_log_path
+                    )
+                    if render_error:
+                        return _conversion_failure(
+                            render_error,
+                            player_format=metadata.player_format,
+                            module_name=metadata.module_name,
+                            module_format=metadata.module_format,
+                            subsongs=metadata.subsongs,
+                            cache_hash=cache_hash,
+                        )
+
+                # Multi-subsong parsing still needs the UADE timing lines, but we can
+                # avoid loading the render log at all for the common single-subsong case.
+                render_log_output = ""
+                if metadata.subsongs > 1:
+                    render_log_output = _read_text_file(stderr_log_path)
+                duration_list, duration_error = parse_subsong_durations(
+                    render_log_output, metadata.subsongs
+                )
+                if duration_error:
+                    logger.warning(f"Duration parsing error: {duration_error}")
+
+                # Save detected metadata and subsong durations to local disk first.
+                metadata_payload = {
+                    "subsongs": metadata.subsongs,
+                    "subsong_durations": duration_list,
+                    "module_name": metadata.module_name,
+                    "module_format": metadata.module_format,
+                    "player_format": metadata.player_format,
+                }
+                save_metadata(cache_hash, metadata_payload)
+
+                # Save audio to remote cache (will also copy metadata to remote)
+                cache_save_started_at = time.perf_counter()
+                save_to_cache(cache_hash, flac_output, ".flac")
+                _log_duration(
+                    "Converted audio cache save",
+                    cache_save_started_at,
+                    ext=".flac",
                     cache_hash=cache_hash,
                 )
-
-            # Multi-subsong parsing still needs the UADE timing lines, but we can
-            # avoid loading the render log at all for the common single-subsong case.
-            render_log_output = ""
-            if metadata.subsongs > 1:
-                render_log_output = _read_text_file(stderr_log_path)
-            duration_list, duration_error = parse_subsong_durations(
-                render_log_output, metadata.subsongs
-            )
-            if duration_error:
-                logger.warning(f"Duration parsing error: {duration_error}")
-
-            final_output = output_path
-            flac_success = False
-
-            flac_output = output_path.with_suffix(".flac")
-            if compress_to_flac(output_path, flac_output):
-                final_output = flac_output
-                flac_success = True
-                output_path.unlink(missing_ok=True)
-
-            # Save metadata to local disk first (includes detected metadata and subsong durations)
-            metadata_payload = {
-                "subsongs": metadata.subsongs,
-                "subsong_durations": duration_list,
-                "module_name": metadata.module_name,
-                "module_format": metadata.module_format,
-                "player_format": metadata.player_format,
-            }
-            save_metadata(cache_hash, metadata_payload)
-
-            # Save audio to remote cache (will also copy metadata to remote)
-            if flac_success:
-                ext, file_to_save = (".flac", final_output)
-            else:
-                ext, file_to_save = (".wav", output_path)
-            cache_save_started_at = time.perf_counter()
-            save_to_cache(cache_hash, file_to_save, ext)
-            _log_duration(
-                "Converted audio cache save",
-                cache_save_started_at,
-                ext=ext,
-                cache_hash=cache_hash,
-            )
-            _log_duration(
-                "Full audio conversion pipeline",
-                overall_started_at,
-                cache_hash=cache_hash,
-                flac=True,
-            )
-            logger.info(f"Successfully converted: {input_path} -> {final_output}")
-            return _conversion_success(
-                final_output,
-                player_format=metadata.player_format,
-                module_name=metadata.module_name,
-                module_format=metadata.module_format,
-                subsongs=metadata.subsongs,
-                cached=False,
-                cache_hash=cache_hash,
-                duration_list=duration_list,
-            )
+                _log_duration(
+                    "Full audio conversion pipeline",
+                    overall_started_at,
+                    cache_hash=cache_hash,
+                    flac=True,
+                )
+                logger.info(f"Successfully converted: {input_path} -> {flac_output}")
+                return _conversion_success(
+                    flac_output,
+                    player_format=metadata.player_format,
+                    module_name=metadata.module_name,
+                    module_format=metadata.module_format,
+                    subsongs=metadata.subsongs,
+                    cached=False,
+                    cache_hash=cache_hash,
+                    duration_list=duration_list,
+                )
 
         except FileExistsError:
             result = _resolve_inflight_conversion(
@@ -3336,9 +3346,6 @@ def process_audio_conversion(
                 return result
             raise
         finally:
-            if conversion_lock_acquired:
-                _lock_unlink(lock_path)
-            temp_uade_output_path.unlink(missing_ok=True)  # Clean up temp file
             stderr_log_path.unlink(missing_ok=True)
 
     except FileNotFoundError:
@@ -4334,9 +4341,7 @@ def conversion_success_response(conversion_result, filename, *, url_cached):
             "player_format": conversion_result.player_format,
             "subsongs": conversion_result.subsongs,
             "subsong_durations": conversion_result.duration_list,
-            "audio_format": (
-                conversion_result.final_file.suffix[1:] if conversion_result.final_file else "wav"
-            ),
+            "audio_format": "flac",
             "play_url": f"/play/{conversion_result.cache_hash}",
             "download_url": (
                 f"/download/{conversion_result.cache_hash}?filename="
@@ -4716,14 +4721,30 @@ def response_looks_like_browser_verification(response):
     return b"verifying your browser" in body and b"window.location.reload" in body
 
 
+_REMOTE_HTTP_THREAD_LOCAL = threading.local()
+
+
+def _get_remote_http_session():
+    """Return a thread-local requests.Session for outbound HTTP connection reuse."""
+    session = getattr(_REMOTE_HTTP_THREAD_LOCAL, "session", None)
+    if session is None:
+        import requests
+
+        session = requests.Session()
+        _REMOTE_HTTP_THREAD_LOCAL.session = session
+    session.cookies.clear()
+    return session
+
+
 @contextmanager
 def open_safe_remote_stream(url, *, headers, timeout=REMOTE_HTTP_TIMEOUT):
     """Open a streaming HTTP response while validating each redirect target."""
     import requests
 
     current_url = ensure_safe_remote_url(url, context="URL before HTTP fetch")
+    session = _get_remote_http_session()
 
-    with requests.Session() as session:
+    try:
         redirect_count = 0
         verification_retry_count = 0
         while redirect_count <= MAX_REMOTE_REDIRECTS:
@@ -4775,6 +4796,8 @@ def open_safe_remote_stream(url, *, headers, timeout=REMOTE_HTTP_TIMEOUT):
             finally:
                 response.close()
             return
+    finally:
+        session.cookies.clear()
 
     raise requests.TooManyRedirects(
         f"Too many redirects while fetching remote URL: {sanitized_url(current_url)}"
@@ -5399,38 +5422,30 @@ def serve_audio_file(file_id, *, as_attachment=False, custom_filename=None):
     converted_dir_base = CONVERTED_DIR.resolve()
     try:
         file_path = None
-        mimetype = None
+        mimetype = "audio/flac"
         filename = None
-        # Try FLAC first, then WAV
-        for ext, mime in [(".flac", "audio/flac"), (".wav", "audio/wav")]:
-            candidate_path = CONVERTED_DIR / f"{safe_file_id}{ext}"
-            if not candidate_path.exists():
-                # Fetch from cache (we don't need the metadata here)
-                cached_file, _ = fetch_cached_file(
-                    safe_file_id,
-                    prefer_flac=(ext == ".flac"),
-                    load_metadata=False,
-                )
-                if cached_file:
-                    candidate_path = cached_file
+        candidate_path = CONVERTED_DIR / f"{safe_file_id}.flac"
+        if not candidate_path.exists():
+            # Fetch from cache (we don't need the metadata here)
+            cached_file, _ = fetch_cached_file(safe_file_id, load_metadata=False)
+            if cached_file:
+                candidate_path = cached_file
 
-            if candidate_path.exists():
-                try:
-                    # Verify path is within converted_dir_base
-                    candidate_path.resolve().relative_to(converted_dir_base)
-                    file_path = candidate_path.resolve()
-                    mimetype = mime
-                    # Use custom filename if provided, else fallback to default
-                    if custom_filename:
-                        filename = f"uade_{custom_filename}{ext}"
-                    else:
-                        filename = f"uade_{safe_file_id}{ext}"
-                    break
-                except ValueError:
-                    logger.debug(
-                        "Skipping candidate outside converted directory: %s",
-                        candidate_path,
-                    )
+        if candidate_path.exists():
+            try:
+                # Verify path is within converted_dir_base
+                candidate_path.resolve().relative_to(converted_dir_base)
+                file_path = candidate_path.resolve()
+                # Use custom filename if provided, else fallback to default
+                if custom_filename:
+                    filename = f"uade_{custom_filename}.flac"
+                else:
+                    filename = f"uade_{safe_file_id}.flac"
+            except ValueError:
+                logger.debug(
+                    "Skipping candidate outside converted directory: %s",
+                    candidate_path,
+                )
 
         if not file_path:
             return json_response({"error": "File not found or forbidden"}, 404)
