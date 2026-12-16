@@ -281,6 +281,25 @@ Implemented fixes and outcomes:
   - cached immutable `/health` metadata (`HEALTH_BINARIES`, `PYTHON_VERSION`, `OS_PLATFORM`) at startup, reducing `/health` p95 latency by `37.8%`
 - 2-stage CLI base image build (PR #353, `b5ee48d`, 2026-12-15)
   - converted `Dockerfile` (`uade-cli:3.05-base.6`) to a 2-stage build, cutting compressed registry pull size by `~85%` (`305.6 MB` / 19 layers → `~44 MB` / 6 layers; `171 MB` local image size)
+- Persistent thread-local `requests.Session()` pooling for outbound downloads
+  - `open_safe_remote_stream()` reuses a thread-local `requests.Session` (clearing cookies around each fetch) instead of opening and closing a fresh session per file, preserving TCP/TLS keep-alive across dual-file module fetches (`mdat`/`smpl`, RJP `.sng`/`.ins`) and sequential remote downloads while keeping `import requests` deferred
+- Cloud Run `--no-cpu-boost` decision (2026-11-02 A/B)
+  - three fresh revisions per setting produced `8.34–15.78s` cold-page times with CPU boost vs. `8.70–9.90s` without (warm pages `0.28–0.34s`); no boost benefit was demonstrated, so `.github/workflows/build-deploy-web-player.yml` explicitly keeps `--no-cpu-boost`
+- Streaming `uade123` → `flac` pipe & compression-level spot check (2026-12-16)
+  - implemented `_render_uade_to_flac_pipe()` (`uade123 -c -f -` \| `flac -5 --ignore-chunk-sizes`) and removed intermediate WAV writing, WAV fallback, and legacy `.wav` endpoint lookups (`flac` is pinned in `Dockerfile.web` and takes less space than WAV)
+  - measured inside `uade-web-player` on `space_debris.mod` (`52 MiB` WAV, 1 warm-up + 3 measured runs) comparing temp-WAV (`uade123 -c -f temp.wav` + `flac`) vs. streaming pipe:
+
+    | Variant | Avg wall time | Runs | FLAC size | vs. `wav-5` |
+    | --- | ---: | --- | ---: | ---: |
+    | `wav-5` (current) | `2.320s` | `2.168s, 2.388s, 2.404s` | `29.47 MiB` | baseline |
+    | `pipe-5` | `2.036s` | `2.094s, 2.031s, 1.983s` | `29.47 MiB` | `-12.2%`, no temp WAV |
+    | `wav-1` | `2.248s` | `2.257s, 2.364s, 2.123s` | `30.65 MiB` | `-3.1%`, `+4.0%` size |
+    | `pipe-1` | `1.988s` | `2.038s, 1.961s, 1.965s` | `30.65 MiB` | `-14.3%`, `+4.0%` size |
+
+  - conclusions:
+    - `pipe-5` saves `~12.2%` locally with identical `29.47 MiB` output and eliminates the `52–129 MiB` temp WAV in Cloud Run's in-memory `/tmp` tmpfs
+    - `flac -5` remains the right compression level (`flac -1` saved only `48ms` on the pipe path while growing output by `+4.0%`)
+    - caveat: on 1-vCPU Cloud Run, `uade123` and `flac` cannot parallelize across two cores as on a multi-core host, so Cloud Run wall-time savings will be smaller than `12.2%`, though the tmpfs I/O and peak RAM reduction still apply
 - Lower-overhead UADE subprocess handling in `web/server.py`
   - switched the long UADE render path away from full in-memory stderr capture
   - true cold `convert-url` improved from `7183.76ms` to `5261.69ms`
