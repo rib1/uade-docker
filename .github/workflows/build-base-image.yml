@@ -111,15 +111,16 @@ jobs:
 
     - name: Publish verified Docker image to GHCR
       if: github.event_name != 'pull_request'
-      uses: docker/build-push-action@v7
-      with:
-        context: .
-        push: true
-        tags: |
-          ${{ steps.version.outputs.image_url }}
-          ghcr.io/${{ github.repository_owner }}/uade-cli:${{ steps.version.outputs.uade_version }}-base
-          ghcr.io/${{ github.repository_owner }}/uade-cli:latest
-        cache-from: type=gha,scope=cli
+      env:
+        IMAGE_URL: ${{ steps.version.outputs.image_url }}
+        BASE_TAG: ghcr.io/${{ github.repository_owner }}/uade-cli:${{ steps.version.outputs.uade_version }}-base
+        LATEST_TAG: ghcr.io/${{ github.repository_owner }}/uade-cli:latest
+      run: |
+        docker tag "$IMAGE_URL" "$BASE_TAG"
+        docker tag "$IMAGE_URL" "$LATEST_TAG"
+        docker push "$IMAGE_URL"
+        docker push "$BASE_TAG"
+        docker push "$LATEST_TAG"
 
     - name: Create build summary
       run: |
