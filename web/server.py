@@ -2055,7 +2055,7 @@ def _render_uade_to_flac_pipe(
             if proc is not None and proc.poll() is None:
                 proc.kill()
                 proc.wait()
-        return f"FLAC compression unavailable: {exc}"
+        return "Audio conversion failed due to an internal I/O error"
     finally:
         temp_flac_output_path.unlink(missing_ok=True)
 
