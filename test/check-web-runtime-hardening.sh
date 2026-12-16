@@ -561,45 +561,42 @@ with tempfile.TemporaryDirectory(prefix="conversion-contracts-", dir="/tmp") as 
             with patch.object(server.subprocess, "run", side_effect=FileNotFoundError):
                 assert server.get_git_commit() == "unknown"
 
-        wav = root / "counter.wav"
-        with wave.open(str(wav), "wb") as audio:
+        with patch.dict(os.environ, {"UADE_TEST_MODE": "0"}):
+            server._record_flac_compression_count(root / "production.flac")
+            assert not server.FLAC_COMPRESSION_COUNTS
+        with patch.dict(os.environ, {"UADE_TEST_MODE": "1"}):
+            server._record_flac_compression_count(root / "test.flac")
+            assert server.FLAC_COMPRESSION_COUNTS == {"test": 1}
+
+        module = server.MODULES_DIR / "pipe_error.mod"
+        shutil.copyfile("/fixtures/modules/space_debris.mod", module)
+        with (
+            patch.dict(os.environ, {"UADE_TEST_MODE": "0"}),
+            patch.object(
+                server, "_render_uade_to_flac_pipe", return_value="FLAC compression failed: boom"
+            ),
+        ):
+            failed = server.process_audio_conversion(module)
+        assert not failed.success
+        assert failed.error == "FLAC compression failed: boom"
+
+        legacy_hash = "0123456789abcdef0123456789abcdef"
+        legacy_wav = server.CONVERTED_DIR / f"{legacy_hash}.wav"
+        with wave.open(str(legacy_wav), "wb") as audio:
             audio.setnchannels(1)
             audio.setsampwidth(2)
             audio.setframerate(16000)
             audio.writeframes(b"\0\0" * 16000)
-        with patch.dict(os.environ, {"UADE_TEST_MODE": "0"}):
-            assert server.compress_to_flac(wav, root / "production.flac")
-            assert not server.FLAC_COMPRESSION_COUNTS
-        with patch.dict(os.environ, {"UADE_TEST_MODE": "1"}):
-            assert server.compress_to_flac(wav, root / "test.flac")
-            assert server.FLAC_COMPRESSION_COUNTS == {"test": 1}
-
-        module = server.MODULES_DIR / "fallback.mod"
-        shutil.copyfile("/fixtures/modules/space_debris.mod", module)
-        with (
-            patch.dict(os.environ, {"UADE_TEST_MODE": "0"}),
-            patch.object(server, "compress_to_flac", return_value=False),
-        ):
-            result = server.process_audio_conversion(module)
-        assert result.success, result.error
-        assert result.final_file is not None and result.final_file.suffix == ".wav"
-        assert result.final_file.is_file()
+        server.save_to_cache(legacy_hash, legacy_wav, ".wav")
         response = server.app.test_client().get(
-            f"/play/{result.cache_hash}", headers={"Range": "bytes=0-63"}
+            f"/play/{legacy_hash}", headers={"Range": "bytes=0-63"}
         )
-        assert response.status_code == 206
-        assert response.mimetype == "audio/wav"
-        assert len(response.data) == 64
-        result.final_file.unlink()
-        response = server.app.test_client().get(
-            f"/play/{result.cache_hash}", headers={"Range": "bytes=0-63"}
-        )
-        assert response.status_code == 206 and response.mimetype == "audio/wav"
-        assert len(response.data) == 64
+        assert response.status_code == 404
+        legacy_wav.unlink()
         assert server.FLAC_COMPRESSION_COUNTS == {"test": 1}
 PY
 then
-  pass "build commit precedence, local Git fallback, test-only counters, and WAV fallback"
+  pass "build commit precedence, local Git fallback, test-only counters, and FLAC-only playback"
 else
   fail "conversion cleanup contracts"
 fi
