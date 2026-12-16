@@ -27,7 +27,7 @@ uade-cli:<UADE_VERSION>-<VARIANT>.<BUILD_NUMBER>
 **Examples:**
 
 - `uade-cli:3.05-base.1` — UADE 3.05, base variant, build 1
-- `uade-cli:3.05-base.5` — UADE 3.05, base variant, build 5 (patch for this UADE version)
+- `uade-cli:3.05-base.6` — UADE 3.05, base variant, build 6 (patch for this UADE version)
 - `uade-cli:3.06-base.1` — New UADE version, base variant, build 1
 
 ### Components
@@ -51,7 +51,7 @@ uade-cli:<UADE_VERSION>-<VARIANT>.<BUILD_NUMBER>
 - Resets to 1 when UADE_VERSION changes
 - Examples:
   - `3.05-base.1` → rebuild with security patch → `3.05-base.2`
-  - `3.05-base.5` → bump to UADE 3.06 → `3.06-base.1`
+  - `3.05-base.6` → bump to UADE 3.06 → `3.06-base.1`
 
 ## Image Registry Structure
 
@@ -65,7 +65,8 @@ ghcr.io/rib1/uade-cli:<tag>
 
 | Tag Pattern | Purpose | Lifecycle |
 |---|---|---|
-| `3.05-base.5` | Release/stable (version) | Stable, pinned in Dockerfile.web |
+| `3.05-base.6` | Latest CLI release (version) | Published CLI release tag |
+| `3.05-base.1` | Web runtime pin | Currently pinned in `Dockerfile.web` |
 | `3.05-base.latest` | Latest patch for this UADE version | Updates when new build published |
 | `latest` | Global latest | Always points to newest UADE version |
 | `3.05-base` | Latest build for UADE 3.05, any variant | Updates when 3.05 rebuild occurs |

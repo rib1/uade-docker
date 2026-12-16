@@ -1,6 +1,13 @@
 # TL;DR
 
-**Build the Docker image:**
+**Pull the pre-built Docker image (fastest):**
+
+```powershell
+docker pull ghcr.io/rib1/uade-cli:latest
+docker tag ghcr.io/rib1/uade-cli:latest uade-cli
+```
+
+Or build from source:
 
 ```powershell
 cd uade-docker
@@ -32,15 +39,6 @@ UADE is a music player for Unix that plays old Amiga music formats by emulating 
 
 - Docker Desktop for Windows installed and running
 - Amiga module files (`.mod`, `.ahx`, TFMX `mdat.*`/`smpl.*` pairs, etc.) on your Windows system
-
-## Building the Image
-
-Open PowerShell and navigate to the directory containing the Dockerfile:
-
-```powershell
-cd uade-docker
-docker build -t uade-cli .
-```
 
 ## Audio Output on Windows
 
@@ -159,8 +157,13 @@ docker run --rm -v "$env:USERPROFILE\Music:/music" --entrypoint /bin/sh uade-cli
 **Bulk download multiple modules with a script:**
 
 ```powershell
-# Create a list of URLs in urls.txt, then download all:
-docker run --rm -v "$env:USERPROFILE\Music:/music" -v "C:\path\to\urls.txt:/urls.txt" --entrypoint /bin/sh uade-cli -c "while read url; do filename=$(basename $url); curl -k -o /tmp/$filename $url && /usr/local/bin/uade123 -c -f /music/${filename%.mod}.wav /tmp/$filename; done < /urls.txt"
+# Create a list of URLs in urls.txt (one URL per line), then download and convert all:
+Get-Content C:\path\to\urls.txt | Where-Object { $_.Trim() } | ForEach-Object {
+    $url = $_.Trim()
+    $filename = Split-Path $url -Leaf
+    $base = [IO.Path]::GetFileNameWithoutExtension($filename)
+    docker run --rm -v "$env:USERPROFILE\Music:/music" --entrypoint /bin/sh uade-cli -c "curl -k -o '/tmp/$filename' '$url' && /usr/local/bin/uade123 -c -f '/music/$base.wav' '/tmp/$filename'"
+}
 ```
 
 > **Note:** Modland's rsync server requires authentication, but their HTTP interface is open for browsing and downloading individual files.
@@ -206,43 +209,25 @@ All examples download and convert to WAV format ready to play on Windows.
 
 **Chris Huelsbeck - TFMX format (Turrican, Apidya)**:
 
-```powershell
-# IMPORTANT: TFMX modules require BOTH files: mdat.* (music) AND smpl.* (samples)
-# Download both files from Modland to your project directory first:
-# Example: https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/
-# You need BOTH: mdat.turrican2level0 AND smpl.turrican2level0
+TFMX modules require **two** files in the same directory with matching base names: `mdat.*` (music data) and `smpl.*` (samples). To download and convert directly, use the [Built-in TFMX Converter Script](#built-in-tfmx-converter-script) above, or convert local files:
 
-# Convert local TFMX module to WAV (both files must be in same directory):
+```powershell
+# Convert local TFMX module to WAV (both mdat.* and smpl.* must be in the same directory):
 docker run --rm -v "${PWD}:/music" -v "$env:USERPROFILE\Music:/output" uade-cli -c -f /output/turrican2.wav /music/mdat.turrican2level0
 ```
 
-_Output: `$env:USERPROFILE\Music\turrican2.wav`_
+_Output: `$env:USERPROFILE\Music\turrican2.wav`_ · _Browse TFMX collection: <https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/>_
 
-**Using the helper script for TFMX:**
+**Captain - "Beyond Music" (Protracker):**
 
-```powershell
-# Download and convert TFMX directly (recommended method)
-docker run --rm -v "$env:USERPROFILE\Music:/output" --entrypoint uade-convert uade-cli "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/mdat.turrican%202%20level%200-intro" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/smpl.turrican%202%20level%200-intro" /output/turrican2-intro.wav
-```
-
-**Captain - "Space Debris" (Protracker):**
+_(For "Space Debris", see the [TL;DR](#tldr) above.)_
 
 ```powershell
-# Download and convert Space Debris → space-debris.wav
-docker run --rm -v "$env:USERPROFILE\Music:/output" --entrypoint /bin/sh uade-cli -c "curl -k -o /tmp/space-debris.mod 'https://modland.com/pub/modules/Protracker/Captain/space_debris.mod' && /usr/local/bin/uade123 -c -f /output/space-debris.wav /tmp/space-debris.mod"
-```
-
-_Output: `$env:USERPROFILE\Music\space-debris.wav` (306 seconds)_
-
-**More Captain modules:**
-
-```powershell
-# Other Captain classics available at: https://modland.com/pub/modules/Protracker/Captain/
-# Examples: beyond music.mod, broken dreams.mod, starwars.mod
-
-# Download "Beyond Music"
+# Download and convert "Beyond Music" → beyond-music.wav
 docker run --rm -v "$env:USERPROFILE\Music:/output" --entrypoint /bin/sh uade-cli -c "curl -k -o /tmp/beyond-music.mod 'https://modland.com/pub/modules/Protracker/Captain/beyond%20music.mod' && /usr/local/bin/uade123 -c -f /output/beyond-music.wav /tmp/beyond-music.mod"
 ```
+
+_More Captain classics: <https://modland.com/pub/modules/Protracker/Captain/>_
 
 **Lizardking - "Doskpop" (Famous Amiga Tracker):**
 
@@ -280,21 +265,6 @@ _More Pink AHX chiptunes: <https://modland.com/pub/modules/AHX/Pink/>_
 >
 >- AHX (Abyss' Highest eXperience) is a tracked chiptune format that uses pure synthesis instead of samples. This allows extremely small file sizes while producing complex, high-quality chip music.
 
-**Manual TFMX download:**
-
-```powershell
-# Download both mdat and smpl files manually, then convert to WAV
-# Note: Use matching base filenames (e.g., both end with "turrican2level0")
-docker run --rm -v "$env:USERPROFILE\Music:/output" --entrypoint /bin/sh uade-cli -c "curl -k -o /tmp/mdat.turrican2level0 'https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/mdat.turrican%202%20level%200-intro' && curl -k -o /tmp/smpl.turrican2level0 'https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/smpl.turrican%202%20level%200-intro' && /usr/local/bin/uade123 -c -f /output/turrican2-intro.wav /tmp/mdat.turrican2level0"
-```
-
-> **Note:** TFMX modules require TWO files with matching names:
->
-> - `mdat.*` = the music data
-> - `smpl.*` = the sample/instrument data
->
-> Both files must be in the same directory for UADE to play them. Browse Modland's TFMX collection: <https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/>
-
 **Example: Extract and Convert from LHA Archive**
 
 You can extract Amiga modules from an LHA archive and convert them to WAV in one command. Exotica's browser download endpoint currently serves a verification page, so use its FTP service for this CLI workflow:
@@ -310,7 +280,7 @@ docker run --rm -v "$env:USERPROFILE\Music:/output" --entrypoint /bin/sh uade-cl
 docker run --rm -v "$env:USERPROFILE\Music:/output" --entrypoint /bin/sh uade-cli -c "curl --fail --ftp-pasv --user 'anonymous:' -o /tmp/Project-X.lha 'ftp://malus.exotica.org.uk/pub/exotica/media/audio/UnExoticA/Game/Brimble_Allister/Project-X.lha' && cd /tmp && lha x Project-X.lha && /usr/local/bin/uade123 -c -f /output/bp.PX1.wav /tmp/Project-X/bp.PX1"
 ```
 
-_Output: `$env:USERPROFILE\Music\mod.1812sampled.wav` and  `$env:USERPROFILE\Music\bp.PX1.wav` (WAV files ready to play on Windows)_
+_Output: `$env:USERPROFILE\Music\mod.1812sampled.wav` and `$env:USERPROFILE\Music\bp.PX1.wav` (WAV files ready to play on Windows)_
 
 **Example: Extract and convert from a ZIP archive**
 
@@ -339,7 +309,6 @@ UADE supports many Amiga music formats including:
 
 ## Notes
 
-- Docker on Windows doesn't support direct audio output - use WAV conversion (see Audio Output section)
 - The container runs as a command-line tool and exits after playback
 - Use absolute paths when mounting Windows directories
 - All URLs above are tested and working

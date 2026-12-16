@@ -4,11 +4,38 @@ This file tracks all published versions of the `uade-cli` base Docker image and 
 
 ## Current Stable Version
 
-**`3.05-base.5`** (latest published stable release)
+**`3.05-base.6`** (latest published stable release)
 
 ---
 
 ## Version History
+
+### 3.05-base.6 (2026-12-15) [TWO-STAGE CLI BUILD]
+
+- **Image:** `ghcr.io/rib1/uade-cli:3.05-base.6`
+- **UADE Binary Version:** 3.05 (stable)
+- **Status:** Stable version (published)
+- **Base Image:** `debian:stable-slim`
+
+**Changes:**
+
+- Converted `Dockerfile` to a 2-stage build (`builder` → `debian:stable-slim`) so build-toolchain layers (`build-essential`, `git`, `meson`, `libsdl2-dev`, etc.) are excluded from the final runtime image (~171 MB uncompressed)
+- Updated Debian security-revision wildcard pins for `ca-certificates` (`20250419+deb13u*`) and `rsync` (`3.5.0+ds1-0+deb13u*`)
+- Preserved non-setuid `uade123` (`755`) and non-root `uadeuser` runtime hardening
+- Bumped the build number to `3.05-base.6`
+
+**Testing:**
+
+- ✅ Local 2-stage build succeeds (`~171 MB` uncompressed)
+- ✅ Verified `uade123 3.05`, `--help`, non-setuid `755` permissions, `uade-convert`/`curl`/`rsync`/`unzip`/`lha`, and zero missing shared libraries under `--cap-drop=ALL --security-opt=no-new-privileges`
+- ✅ Repository code quality suite passes (Hadolint + docs checks)
+
+**Deployment Status:**
+
+- Available as: `ghcr.io/rib1/uade-cli:3.05-base.6`, `ghcr.io/rib1/uade-cli:3.05-base`, `ghcr.io/rib1/uade-cli:latest`
+- Verified binary: `uade123 3.05`; runtime binary is non-setuid
+
+---
 
 ### 3.05-base.5 (2026-10-22) [NON-SETUID CLI RUNTIME HARDENING]
 

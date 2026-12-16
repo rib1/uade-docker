@@ -1,4 +1,4 @@
-# UADE CLI Base Image v3.05-base.5
+# UADE CLI Base Image v3.05-base.6
 # Versioning: UADE_VERSION-base.BUILD_NUMBER
 # This Dockerfile builds UADE 3.05 (stable) from source
 # Binary version: uade123 3.05
@@ -8,8 +8,8 @@
 # Image registry: ghcr.io/rib1/uade-cli
 # Example tags: 3.05-base.1, 3.05-base, 3.05-base.latest, latest
 #
-# Use a lightweight Debian-based image
-FROM debian:stable-slim
+# Stage 1: Build UADE and its native libraries from source
+FROM debian:stable-slim AS builder
 
 # 1. Install dependencies for building UADE (gcc, make, git, libao for audio, etc.)
 RUN apt-get update && \
@@ -21,7 +21,7 @@ RUN apt-get update && \
         libtool=2.5.4-4 \
         pkg-config=1.8.1-4 \
         libao-dev=1.2.2+20180113-1.2 \
-        ca-certificates=20250419 \
+        ca-certificates=20250419+deb13u* \
         python3=3.13.5-1 \
         meson=1.7.0-1 \
         ninja-build=1.12.1-1 \
@@ -54,27 +54,31 @@ RUN git clone --depth 1 https://gitlab.com/uade-music-player/uade.git
 WORKDIR /usr/src/uade-build/uade
 RUN ./configure && \
     make && \
-    make install
+    make install && \
+    chmod u-s /usr/local/bin/uade123
 
-# 6. Clean up source code and build dependencies, but keep ca-certificates
-RUN rm -rf /usr/src/uade-build && \
-    apt-get purge -y build-essential git autoconf automake libtool python3 meson ninja-build && \
-    apt-get autoremove -y && \
-    apt-get install -y --no-install-recommends ca-certificates=20250419
+# Stage 2: Minimal runtime image without build toolchain layers
+FROM debian:stable-slim
 
-
-# 7. Install curl, rsync, unzip, lhasa, and runtime libraries for UADE file output
+# 6. Install runtime tools and libraries for UADE CLI and archive/download helpers
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
+        ca-certificates=20250419+deb13u* \
         curl=8.14.1-2+deb13u* \
-        rsync=3.4.1+ds1-5+deb13u* \
+        rsync=3.5.0+ds1-0+deb13u* \
         unzip=6.0-29+deb13u* \
         lhasa=0.4.0-1+b2 \
         libao4=1.2.2+20180113-1.2 && \
     rm -rf /var/lib/apt/lists/*
 
-# 8. Create helper script for downloading and converting TFMX modules
-RUN printf "#!/bin/sh\n\
+# 7. Copy compiled UADE binaries, shared libraries, and player data from builder
+COPY --from=builder /usr/local/bin/ /usr/local/bin/
+COPY --from=builder /usr/local/lib/ /usr/local/lib/
+COPY --from=builder /usr/local/share/uade /usr/local/share/uade
+
+# 8. Refresh linker cache, create helper script, and configure non-root user
+RUN ldconfig && \
+    printf "#!/bin/sh\n\
 if [ \$# -lt 2 ]; then\n\
     echo \"Usage: uade-convert <mdat-url> <smpl-url> <output-file>\"\n\
     echo \"\"\n\
@@ -95,16 +99,11 @@ echo \"Downloading smpl file...\"\n\
 curl -k -f -o \"/tmp/smpl.\$BASENAME\" \"\$SMPL_URL\" || exit 1\n\
 \n\
 echo \"Converting to WAV...\"\n\
-/usr/local/bin/uade123 -c -f \"\$OUTPUT\" \"/tmp/mdat.\$BASENAME\"\n" > /usr/local/bin/uade-convert && chmod +x /usr/local/bin/uade-convert
-
-# 9. Create non-root user and set permissions
-RUN useradd -m -s /bin/bash uadeuser && \
+/usr/local/bin/uade123 -c -f \"\$OUTPUT\" \"/tmp/mdat.\$BASENAME\"\n" > /usr/local/bin/uade-convert && \
+    chmod +x /usr/local/bin/uade-convert && \
+    useradd -m -s /bin/bash uadeuser && \
     mkdir -p /output /music /tmp && \
     chown -R uadeuser:uadeuser /output /music /tmp
-
-# Keep the converter unprivileged. Audio conversion must not regain root through
-# a setuid bit; modules that need an audio device must fail safely instead.
-RUN chmod u-s /usr/local/bin/uade123
 
 # Switch to non-root user
 # The user is present in this image's /etc/passwd, so name resolution is deterministic.

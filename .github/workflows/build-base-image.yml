@@ -73,29 +73,54 @@ jobs:
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v4
 
+    - name: Build Docker image locally for verification
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        load: true
+        push: false
+        tags: |
+          ${{ steps.version.outputs.image_url }}
+        cache-from: type=gha,scope=cli
+        cache-to: type=gha,mode=max,scope=cli
+
+    - name: Verify image runs
+      run: |
+        docker run --rm --cap-drop=ALL --security-opt=no-new-privileges ${{ steps.version.outputs.image_url }} --version
+        docker run --rm --cap-drop=ALL --security-opt=no-new-privileges ${{ steps.version.outputs.image_url }} --help
+
+    - name: Confirm UADE version matches input
+      run: |
+        EXPECTED_VERSION="${{ steps.version.outputs.uade_version }}"
+        ACTUAL_VERSION=$(docker run --rm --cap-drop=ALL --security-opt=no-new-privileges ${{ steps.version.outputs.image_url }} --version | grep -oP 'uade123 \K[0-9.]+' || echo "unknown")
+        echo "Expected: $EXPECTED_VERSION"
+        echo "Actual:   $ACTUAL_VERSION"
+        if [ "$ACTUAL_VERSION" != "$EXPECTED_VERSION" ]; then
+          echo "❌ UADE version mismatch!"
+          exit 1
+        fi
+        echo "✅ UADE version matches input"
+
     - name: Log in to GitHub Container Registry
+      if: github.event_name != 'pull_request'
       uses: docker/login-action@v4.8.0
       with:
         registry: ghcr.io
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Build Docker image
-      uses: docker/build-push-action@v7
-      with:
-        context: .
-        push: true
-        tags: |
-          ${{ steps.version.outputs.image_url }}
-          ghcr.io/${{ github.repository_owner }}/uade-cli:${{ steps.version.outputs.uade_version }}-base
-          ghcr.io/${{ github.repository_owner }}/uade-cli:latest
-        cache-from: type=gha,scope=cli
-        cache-to: type=gha,mode=max,scope=cli
-    - name: Verify image runs
+    - name: Publish verified Docker image to GHCR
+      if: github.event_name != 'pull_request'
+      env:
+        IMAGE_URL: ${{ steps.version.outputs.image_url }}
+        BASE_TAG: ghcr.io/${{ github.repository_owner }}/uade-cli:${{ steps.version.outputs.uade_version }}-base
+        LATEST_TAG: ghcr.io/${{ github.repository_owner }}/uade-cli:latest
       run: |
-        docker run --rm ${{ steps.version.outputs.image_url }} --version
-        docker run --rm ${{ steps.version.outputs.image_url }} --help
-
+        docker tag "$IMAGE_URL" "$BASE_TAG"
+        docker tag "$IMAGE_URL" "$LATEST_TAG"
+        docker push "$IMAGE_URL"
+        docker push "$BASE_TAG"
+        docker push "$LATEST_TAG"
 
     - name: Create build summary
       run: |
@@ -107,7 +132,7 @@ jobs:
         Build Number: ${{ steps.version.outputs.build_number }}
         Registry: GitHub Container Registry (GHCR)
 
-        ## Tags Published to GHCR
+        ## Tags Published to GHCR (main / workflow_dispatch only)
         - ghcr.io/${{ github.repository_owner }}/uade-cli:${{ steps.version.outputs.image_tag }}
         - ghcr.io/${{ github.repository_owner }}/uade-cli:${{ steps.version.outputs.uade_version }}-base
         - ghcr.io/${{ github.repository_owner }}/uade-cli:latest
@@ -123,22 +148,6 @@ jobs:
         - Always run E2E tests before updating Dockerfile.web
         EOF
         cat /tmp/build-summary.txt
-
-    - name: Verify UADE executable work
-      run: |
-        docker run --rm ${{ steps.version.outputs.image_url }} uade123 --help
-
-    - name: Confirm UADE version matches input
-      run: |
-        EXPECTED_VERSION="${{ steps.version.outputs.uade_version }}"
-        ACTUAL_VERSION=$(docker run --rm ${{ steps.version.outputs.image_url }} uade123 --version | grep -oP 'uade123 \K[0-9.]+' || echo "unknown")
-        echo "Expected: $EXPECTED_VERSION"
-        echo "Actual:   $ACTUAL_VERSION"
-        if [ "$ACTUAL_VERSION" != "$EXPECTED_VERSION" ]; then
-          echo "❌ UADE version mismatch!"
-          exit 1
-        fi
-        echo "✅ UADE version matches input"
 
     - name: Upload build summary
       uses: actions/upload-artifact@v7
