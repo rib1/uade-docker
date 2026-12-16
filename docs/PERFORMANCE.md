@@ -33,26 +33,9 @@ Median first-page latency improved by approximately 32%, and median worker boot
 to readiness improved by approximately 56%. The slow SDK request is included:
 three samples do not establish tail latency or a production SLO. A populated
 cache can also add cleanup work beyond this initially empty-cache comparison.
-
-Earlier GCS-only diagnostics separated provider loading from client construction:
-the previous provider import had a 4.41s median, while construction after import
-took 16ms, including 13ms of credential setup. Importing the provider's dependency
-graph was the main target, rather than authentication or lazy initialization.
-
-Validation included all 24 quality checks, the endpoint integration suite, and
-all 20 local multi-instance tests. Real GCS checks covered chunked binary I/O,
-moves, UTF-8 JSON overwrites, metadata, missing-object errors, and eight parallel
-exclusive-lock attempts with exactly one winner. Cloud Run conversion tests
-verified cache reuse and ranged playback across SDK instances and the previous
-backend, plus stale-lock reclamation, sidecars, and cleanup. Temporary services
-and test objects were removed afterward.
-
-Raw local reports are under the ignored `reports/startup-probe-ab/` directory,
-including `sdk-ab-results.json`, `sdk-final-timings.json`,
-`sdk-contract-result.json`, and `sdk-http-result.json`. The accepted comparison
-used the production baseline image for commit
-`5bb82921fa2cdef8552240b7abc9d8e998d1dd6b` and candidate image digest
-`sha256:1f8ad90e4c1c894691aec187dd3ac0bb5becf6049464c92df031ab89349ae5f8`.
+Earlier diagnostics confirmed that importing the previous provider's dependency
+graph (4.41s median) was the main bottleneck, while SDK client construction
+after import took 16ms.
 
 ### Deferred GCS Initialization
 
@@ -83,23 +66,6 @@ earlier UI readiness, without establishing faster first playback or tail latency
 The experiment combines SDK/client deferral with moving cleanup; it does not
 isolate bucket construction. Conversion and storage I/O variability also affect
 the observed first-conversion difference.
-
-All deferred instances reported GCS uninitialized and cleanup not yet run after
-the UI checks, then initialized after conversion. Follow-up validation passed
-cache reuse, request-gated cleanup, ranged playback, and unchanged cleanup
-timestamps across static/health requests. Local validation passed all 24 quality
-checks, the endpoint suite, and all 20 multi-instance tests. Focused checks
-covered eight concurrent initialization callers, retry after initialization
-failure, cleanup interval/locking, and UI exclusions with debug health enabled.
-
-Production remained on `uade-web-player-00456-xbp` with its specification
-unchanged; the temporary service and test objects were removed. Raw measurements
-remain in ignored `reports/deferred-cache/`: `results.json`, `phases.json`,
-`logs.json`, `context.json`, `validation.json`, and `production-check.json`.
-Baseline image digest was
-`sha256:c9db4a7a475549a7dcec128f13c534df41df530090dbfa55aa6c43602aef645f`;
-the tested deferred image was
-`sha256:874d424576cc5927d1c8003b7c73e4d1164c2109e25e193c26b033438f03d335`.
 
 ### Cold-Start Import & Runtime Optimizations (2026-12-10)
 
@@ -166,31 +132,15 @@ The default benchmark runner executes the suites in this order: smoke, conversio
 
 Contract notes for the contention-oriented suites:
 
-- `test/bench/dast-patterns.js` is the intentional same-hash duplicate-convert suite; it explicitly treats the current `200` or `409 processing` contract as valid for same-instance followers after the `2s` duplicate wait budget.
-- `test/bench/semaphore-balance.js` and `test/bench/cross-instance-scaleout.js` now keep a dedicated warm playback artifact (`stormlord.ahx`) separate from the evicted cold `convert-url` target, so the play side stays read-only while the convert side still exercises reconversion.
-- those mixed-load balance suites also accept `409 processing` on their conversion legs, because higher-VU same-hash pressure can now legitimately hit the short duplicate-convert contract instead of always returning `200`.
+- Contention suites (`dast-patterns.js`, `semaphore-balance.js`, `cross-instance-scaleout.js`) accept both `200` and `409 processing` on conversion legs under same-hash pressure, matching the short duplicate-convert contract.
+- `semaphore-balance.js` and `cross-instance-scaleout.js` keep a dedicated warm playback artifact (`stormlord.ahx`) separate from the evicted cold `convert-url` target so playback stays read-only while conversion exercises reconversion.
 
 ## Benchmark Scheduling Notes
 
-The benchmark `startTime` values are intentional. They are not arbitrary sleeps.
+The benchmark `startTime` offsets prevent warm-stage runs from overlapping cold owner conversions (TFMX `convert-url` takes `~14–15s` locally; cold `convert-probed` takes `~4–5s`):
 
-Current rationale:
-
-- `test/bench/conversion.js` keeps a buffer between the cold `convert-probed` stage and the warm follow-up stages so the warm measurements do not accidentally overlap the cold owner conversion
-- `test/bench/dast-patterns.js` still staggers the heavy scenarios on purpose because the slow TFMX `convert-url` path can take around `14s` to `15s` locally, and the cold `convert-probed` path can still take around `4s` to `5s`
-- the current local timings were verified by rerunning the benchmark stack and checking `uade-web-player` logs for warnings, errors, tracebacks, or overlap-related anomalies; none were observed
-
-Current local stagger:
-
-- `test/bench/conversion.js`
-  - `warm_convert_probed`: `40s`
-  - `warm_upload`: `46s`
-- `test/bench/dast-patterns.js`
-  - `multi_hash_convert_url`: `30s`
-  - `multi_hash_convert_probed`: `55s`
-  - `cold_to_warm_playback_burst`: `1m15s`
-
-The `conversion.js` offsets use the safer `40s` / `46s` window because tighter local variants still produced warm-stage overlap and occasional request failures on cold-cache reruns.
+- `test/bench/conversion.js`: `warm_convert_probed` at `40s`, `warm_upload` at `46s` (tighter windows caused overlap on cold-cache reruns)
+- `test/bench/dast-patterns.js`: `multi_hash_convert_url` at `30s`, `multi_hash_convert_probed` at `55s`, `cold_to_warm_playback_burst` at `1m15s`
 
 ## Latest Local Benchmark Extract
 
@@ -235,123 +185,38 @@ Run it from PowerShell:
 
 The wrapper replaces any inherited `GIT_COMMIT` with the current checkout's HEAD for the sweep, then restores the caller's original environment value during cleanup.
 
-Default sweep:
+Default 8-VU sweep (`1`, `2`, `3`; `4` full-play, `2` range-play, `1` cold `convert-probed`, `1` cold `convert-url` VUs; `8m` per limit):
 
-- semaphore limits: `1`, `2`, `3`
-- mixed load: `4` full-play VUs, `2` range-play VUs, `1` cold `convert-probed` VU, `1` cold `convert-url` VU
-- duration: `8m` per semaphore value
+| `MAX_CONCURRENT_CONVERSIONS` | Play full p95 | Play range p95 | Cold `convert-probed` p95 | Cold `convert-url` p95 | Semaphore wait p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `1` | `2.86ms` | `3.13ms` | `17.93s` | `17.95s` | `13.33s` |
+| `2` (deployed default) | `2.58ms` | `3.05ms` | `4.74s` | `15.12s` | `0.01ms` |
+| `3` | `2.79ms` | `3.52ms` | `6.49s` | `19.97s` | `0.01ms` |
 
-Current measured recommendation for this Cloud Run shape:
+Oversubscribed 10-VU comparison (`3` full-play, `1` range-play, `3` cold `convert-probed`, `3` cold `convert-url` VUs; `5m` per limit):
 
-- current deployed Cloud Run default remains `MAX_CONCURRENT_CONVERSIONS=2`
-- `1` is still clearly too conservative because it reintroduces heavy conversion queueing
-- the corrected default `1/2/3` rerun still points back to `2` as the best single-instance balance for the current app contract
-- higher exploratory values (`5` and `6`) only looked good in lighter low-contention sweeps; they should not override the more recent default-shape rerun or the conversion-heavy oversubscription comparison
+| `MAX_CONCURRENT_CONVERSIONS` | Play full p95 | Play range p95 | Cold `convert-probed` p95 | Cold `convert-url` p95 | Lock wait p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `3` | `1.64ms` | `1.79ms` | `5.00s` | `15.00s` | `15.00s` |
+| `6` | `2.14ms` | `2.80ms` | `4.04s` | `14.01s` | `13.01s` |
 
-Low-contention 8-VU sweep, after the FLAC and waiter-path updates:
+Conclusions:
 
-- workload shape:
-  - `4` full-play VUs
-  - `2` range-play VUs
-  - `1` cold `convert-probed` VU
-  - `1` cold `convert-url` VU
-- useful conclusion:
-  - `1` is clearly too restrictive because it reintroduces queueing
-  - `2` removes the queueing bottleneck without harming `/play`
-  - `3` no longer beats `2` on the corrected default-shape rerun
-- latest representative numbers:
-  - `1`
-    - play full p95: `2.86ms`
-    - play range p95: `3.13ms`
-    - cold `convert-probed` p95: `17.93s`
-    - cold `convert-url` p95: `17.95s`
-    - semaphore wait p95: `13.33s`
-  - `2`
-    - play full p95: `2.58ms`
-    - play range p95: `3.05ms`
-    - cold `convert-probed` p95: `4.74s`
-    - cold `convert-url` p95: `15.12s`
-    - semaphore wait p95: `0.01ms`
-  - `3`
-    - play full p95: `2.79ms`
-    - play range p95: `3.52ms`
-    - cold `convert-probed` p95: `6.49s`
-    - cold `convert-url` p95: `19.97s`
-    - semaphore wait p95: `0.01ms`
+- **`MAX_CONCURRENT_CONVERSIONS=2` remains the deployed Cloud Run default:** `1` reintroduces heavy semaphore queueing (`13.33s` p95 wait), while `2` removes queueing without hurting playback latency and outperforms `3` on the default-shape rerun.
+- **Under oversubscription (`10` VUs):** `6` improves cold conversion latency slightly (`4.04s` / `14.01s`), while `3` better protects `/play` latency (`1.64ms` / `1.79ms`). Keep `2` as the conservative default and `3` as the safer high-load candidate.
 
-Conversion-heavy oversubscription check:
+Artifacts written by the sweep wrapper (which also scrapes `Conversion semaphore wait` and `Conversion lock wait` from `uade-web-player` logs):
 
-- workload shape:
-  - `3` full-play VUs
-  - `1` range-play VU
-  - `3` cold `convert-probed` VUs
-  - `3` cold `convert-url` VUs
-  - total `10` VUs against the Cloud Run-style `8` thread shape
-- this is the first sweep that meaningfully tests whether high semaphore values still make sense when conversion work can dominate the instance
-
-Oversubscribed 5-minute comparison:
-
-- `3`
-  - play full p95: `1.64ms`
-  - play range p95: `1.79ms`
-  - cold `convert-probed` p95: `5.00s`
-  - cold `convert-url` p95: `15.00s`
-  - `Conversion lock wait` p95: `15.00s`
-- `6`
-  - play full p95: `2.14ms`
-  - play range p95: `2.80ms`
-  - cold `convert-probed` p95: `4.04s`
-  - cold `convert-url` p95: `14.01s`
-  - `Conversion lock wait` p95: `13.01s`
-
-Interpretation:
-
-- `6` still wins on cold conversion throughput and latency under real conversion pressure
-- `3` still protects playback latency better
-- the tradeoff is real under oversubscription, unlike the lighter 8-VU sweep where high values mainly looked equivalent because only `2` conversion VUs were active
-- because Cloud Run must protect interactive playback as well as conversion throughput, `2` remains the conservative deployed default and `3` remains the safer high-load candidate unless the product goal shifts toward maximizing conversion throughput
+- Per-run: `reports/benchmarks/semaphore-sweep/limit-<n>/{k6-summary,summary}.json`
+- Cross-run rollup: `reports/benchmarks/semaphore-sweep/summary.{json,md}`
 
 ## Cross-Instance Scale-Out
 
-The repo also now includes a dedicated cross-instance benchmark overlay:
+The repo also includes a dedicated cross-instance benchmark overlay (`uade-web-a` handles conversion-heavy traffic, `uade-web-b` handles playback-only traffic, both sharing the same cache backend):
 
-- one app instance (`uade-web-a`) handles conversion-heavy traffic
-- another app instance (`uade-web-b`) handles playback-only traffic
-- both instances share the same cache backend
-
-This is closer to the Cloud Run “one hot instance, one fresh instance” mental model than the single-instance semaphore sweep.
-
-First scale-out probe:
-
-- playback on `uade-web-b` while `uade-web-a` was busy converting:
-  - play full p95: `8.28ms`
-  - play range p95: `17.81ms`
-- `uade-web-a` carried the queueing:
-  - `Conversion lock wait` avg: `11016.33ms`
-  - `Conversion lock wait` p95: `18034.51ms`
-  - `UADE audio render` avg: `9657.38ms`
-  - `Full audio conversion pipeline` avg: `9859.93ms`
-
-Interpretation:
-
-- the queueing pressure stayed on the conversion-heavy instance, not the playback-focused one
-- that supports the Cloud Run scale-out intuition better than the single-instance sweeps alone
-- the current bottleneck under this pattern is duplicate-work locking on the conversion-heavy instance, not the global semaphore
-
-Artifacts:
-
-- per-run `k6` summary: `reports/benchmarks/semaphore-sweep/limit-<n>/k6-summary.json`
-- per-run combined summary: `reports/benchmarks/semaphore-sweep/limit-<n>/summary.json`
-- cross-run rollups:
-  - `reports/benchmarks/semaphore-sweep/summary.json`
-  - `reports/benchmarks/semaphore-sweep/summary.md`
-
-The wrapper also scrapes `uade-web-player` logs for:
-
-- `Conversion semaphore wait`
-- `Conversion lock wait`
-
-That lets you compare stream latency against actual queueing time inside the app.
+- Playback on `uade-web-b` while `uade-web-a` was busy converting: `play full` p95 `8.28ms`, `play range` p95 `17.81ms`
+- Queueing stayed on `uade-web-a`: `Conversion lock wait` avg `11.02s` (p95 `18.03s`), `UADE audio render` avg `9.66s`, `Full audio conversion pipeline` avg `9.86s`
+- Bottleneck under this pattern is duplicate-work locking on the conversion-heavy instance, not the global semaphore or playback instance.
 
 ## Fixture Policy
 
@@ -411,6 +276,11 @@ The most valuable performance changes so far have been app-side overhead reducti
 
 Implemented fixes and outcomes:
 
+- Streaming chunk size & `/health` metadata caching (PR #346, `fed0a2d`, 2026-12-15)
+  - raised `AUDIO_STREAM_CHUNK_SIZE` from `64 KiB` to `256 KiB`, reducing `play-full` average latency by `47.7%` and p95 by `43.8%`
+  - cached immutable `/health` metadata (`HEALTH_BINARIES`, `PYTHON_VERSION`, `OS_PLATFORM`) at startup, reducing `/health` p95 latency by `37.8%`
+- 2-stage CLI base image build (PR #353, `b5ee48d`, 2026-12-15)
+  - converted `Dockerfile` (`uade-cli:3.05-base.6`) to a 2-stage build, cutting compressed registry pull size by `~85%` (`305.6 MB` / 19 layers → `~44 MB` / 6 layers; `171 MB` local image size)
 - Lower-overhead UADE subprocess handling in `web/server.py`
   - switched the long UADE render path away from full in-memory stderr capture
   - true cold `convert-url` improved from `7183.76ms` to `5261.69ms`
