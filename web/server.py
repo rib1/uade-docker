@@ -82,6 +82,8 @@ ARCHIVE_RESOLUTION_CACHE_MAX_ENTRIES: Final = 512
 _UNSET_ARCHIVE_TYPE: Final = object()
 CACHE_ACCESS_RECENT_UPDATES: dict[str, float] = {}
 CACHE_ACCESS_RECENT_LOCK = threading.Lock()
+ACTIVE_METADATA_PROBES: dict[str, int] = {}
+ACTIVE_METADATA_PROBES_LOCK = threading.Lock()
 CACHE_ACCESS_RECENT_MAX_ENTRIES: Final = 1024
 UADE_VERSION_TOKEN_PARTS_MIN: Final = 2
 MEMINFO_LINE_PARTS_EXPECTED: Final = 2
@@ -1353,8 +1355,7 @@ def has_active_local_cleanup_registry_entry(directory):
 
 def is_local_lock_marker(path):
     """Return True for local lock files that signal in-flight work."""
-    name = Path(path).name
-    return name.endswith(".lock") or ".metadatalock." in name
+    return Path(path).name.endswith(".lock")
 
 
 def is_active_local_lock_marker(path, cutoff):
@@ -3123,6 +3124,17 @@ def _resolve_inflight_conversion(
 
 
 @contextmanager
+def _acquire_conversion_lock(lock_path):
+    """Acquire the shared per-hash conversion lock and release it automatically."""
+    _lock_touch_exclusive(lock_path)
+    try:
+        _write_lock_metadata(lock_path)
+        yield
+    finally:
+        _lock_unlink(lock_path)
+
+
+@contextmanager
 def _acquire_conversion_semaphore(cache_hash, *, timeout_seconds):
     """Acquire the global conversion semaphore with timing and automatic release."""
     semaphore_wait_started_at = time.perf_counter()
@@ -3236,93 +3248,91 @@ def process_audio_conversion(
         if inflight_result:
             return inflight_result
 
-        conversion_lock_acquired = False
         try:
-            _lock_touch_exclusive(lock_path)
-            conversion_lock_acquired = True
-            _write_lock_metadata(lock_path)
+            with _acquire_conversion_lock(lock_path):
+                cached_result = _cached_conversion_result(
+                    cache_hash,
+                    player_format=metadata.player_format,
+                    module_name=metadata.module_name,
+                    module_format=metadata.module_format,
+                    subsongs=metadata.subsongs,
+                )
+                if cached_result:
+                    return cached_result
 
-            cached_result = _cached_conversion_result(
-                cache_hash,
-                player_format=metadata.player_format,
-                module_name=metadata.module_name,
-                module_format=metadata.module_format,
-                subsongs=metadata.subsongs,
-            )
-            if cached_result:
-                return cached_result
+                with _acquire_conversion_semaphore(
+                    cache_hash, timeout_seconds=CONVERSION_TIMEOUT_SECONDS
+                ) as semaphore_acquired:
+                    if not semaphore_acquired:
+                        return _conversion_failure(
+                            "Timeout waiting for global conversion slot.",
+                            player_format=metadata.player_format,
+                            module_name=metadata.module_name,
+                            module_format=metadata.module_format,
+                            subsongs=metadata.subsongs,
+                            cache_hash=cache_hash,
+                        )
 
-            with _acquire_conversion_semaphore(
-                cache_hash, timeout_seconds=CONVERSION_TIMEOUT_SECONDS
-            ) as semaphore_acquired:
-                if not semaphore_acquired:
-                    return _conversion_failure(
-                        "Timeout waiting for global conversion slot.",
-                        player_format=metadata.player_format,
-                        module_name=metadata.module_name,
-                        module_format=metadata.module_format,
-                        subsongs=metadata.subsongs,
-                        cache_hash=cache_hash,
+                    render_error = _render_uade_to_flac_pipe(
+                        input_path, flac_output, stderr_log_path
                     )
+                    if render_error:
+                        return _conversion_failure(
+                            render_error,
+                            player_format=metadata.player_format,
+                            module_name=metadata.module_name,
+                            module_format=metadata.module_format,
+                            subsongs=metadata.subsongs,
+                            cache_hash=cache_hash,
+                        )
 
-                render_error = _render_uade_to_flac_pipe(input_path, flac_output, stderr_log_path)
-                if render_error:
-                    return _conversion_failure(
-                        render_error,
-                        player_format=metadata.player_format,
-                        module_name=metadata.module_name,
-                        module_format=metadata.module_format,
-                        subsongs=metadata.subsongs,
-                        cache_hash=cache_hash,
-                    )
+                # Multi-subsong parsing still needs the UADE timing lines, but we can
+                # avoid loading the render log at all for the common single-subsong case.
+                render_log_output = ""
+                if metadata.subsongs > 1:
+                    render_log_output = _read_text_file(stderr_log_path)
+                duration_list, duration_error = parse_subsong_durations(
+                    render_log_output, metadata.subsongs
+                )
+                if duration_error:
+                    logger.warning(f"Duration parsing error: {duration_error}")
 
-            # Multi-subsong parsing still needs the UADE timing lines, but we can
-            # avoid loading the render log at all for the common single-subsong case.
-            render_log_output = ""
-            if metadata.subsongs > 1:
-                render_log_output = _read_text_file(stderr_log_path)
-            duration_list, duration_error = parse_subsong_durations(
-                render_log_output, metadata.subsongs
-            )
-            if duration_error:
-                logger.warning(f"Duration parsing error: {duration_error}")
+                # Save detected metadata and subsong durations to local disk first.
+                metadata_payload = {
+                    "subsongs": metadata.subsongs,
+                    "subsong_durations": duration_list,
+                    "module_name": metadata.module_name,
+                    "module_format": metadata.module_format,
+                    "player_format": metadata.player_format,
+                }
+                save_metadata(cache_hash, metadata_payload)
 
-            # Save metadata to local disk first (includes detected metadata and subsong durations)
-            metadata_payload = {
-                "subsongs": metadata.subsongs,
-                "subsong_durations": duration_list,
-                "module_name": metadata.module_name,
-                "module_format": metadata.module_format,
-                "player_format": metadata.player_format,
-            }
-            save_metadata(cache_hash, metadata_payload)
-
-            # Save audio to remote cache (will also copy metadata to remote)
-            cache_save_started_at = time.perf_counter()
-            save_to_cache(cache_hash, flac_output, ".flac")
-            _log_duration(
-                "Converted audio cache save",
-                cache_save_started_at,
-                ext=".flac",
-                cache_hash=cache_hash,
-            )
-            _log_duration(
-                "Full audio conversion pipeline",
-                overall_started_at,
-                cache_hash=cache_hash,
-                flac=True,
-            )
-            logger.info(f"Successfully converted: {input_path} -> {flac_output}")
-            return _conversion_success(
-                flac_output,
-                player_format=metadata.player_format,
-                module_name=metadata.module_name,
-                module_format=metadata.module_format,
-                subsongs=metadata.subsongs,
-                cached=False,
-                cache_hash=cache_hash,
-                duration_list=duration_list,
-            )
+                # Save audio to remote cache (will also copy metadata to remote)
+                cache_save_started_at = time.perf_counter()
+                save_to_cache(cache_hash, flac_output, ".flac")
+                _log_duration(
+                    "Converted audio cache save",
+                    cache_save_started_at,
+                    ext=".flac",
+                    cache_hash=cache_hash,
+                )
+                _log_duration(
+                    "Full audio conversion pipeline",
+                    overall_started_at,
+                    cache_hash=cache_hash,
+                    flac=True,
+                )
+                logger.info(f"Successfully converted: {input_path} -> {flac_output}")
+                return _conversion_success(
+                    flac_output,
+                    player_format=metadata.player_format,
+                    module_name=metadata.module_name,
+                    module_format=metadata.module_format,
+                    subsongs=metadata.subsongs,
+                    cached=False,
+                    cache_hash=cache_hash,
+                    duration_list=duration_list,
+                )
 
         except FileExistsError:
             result = _resolve_inflight_conversion(
@@ -3337,8 +3347,6 @@ def process_audio_conversion(
                 return result
             raise
         finally:
-            if conversion_lock_acquired:
-                _lock_unlink(lock_path)
             stderr_log_path.unlink(missing_ok=True)
 
     except FileNotFoundError:
@@ -4130,16 +4138,21 @@ def detect_cached_module_metadata(input_path, sample_file_and_alias=None):
         )
         return metadata, cache_hash, cached_metadata
 
-    unique_metadata_lock = MODULES_DIR / f"{cache_hash}.metadatalock.{new_unique_id()}"
-    unique_metadata_lock.touch(exist_ok=True)
+    with ACTIVE_METADATA_PROBES_LOCK:
+        ACTIVE_METADATA_PROBES[cache_hash] = ACTIVE_METADATA_PROBES.get(cache_hash, 0) + 1
     try:
         metadata = detect_module_metadata(input_path)
     finally:
-        unique_metadata_lock.unlink(missing_ok=True)
+        with ACTIVE_METADATA_PROBES_LOCK:
+            remaining_probes = ACTIVE_METADATA_PROBES.get(cache_hash, 1) - 1
+            if remaining_probes > 0:
+                ACTIVE_METADATA_PROBES[cache_hash] = remaining_probes
+            else:
+                ACTIVE_METADATA_PROBES.pop(cache_hash, None)
+            has_other_probes = remaining_probes > 0
 
     if not metadata.success:
-        lock_glob = MODULES_DIR.glob(f"{cache_hash}.metadatalock.*")
-        if not any(lock_glob):
+        if not has_other_probes:
             logger.info(
                 f"Could not detect metadata for {input_path}. "
                 "Truncating file to 0 bytes to cache as invalid module."
