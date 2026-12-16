@@ -82,8 +82,6 @@ ARCHIVE_RESOLUTION_CACHE_MAX_ENTRIES: Final = 512
 _UNSET_ARCHIVE_TYPE: Final = object()
 CACHE_ACCESS_RECENT_UPDATES: dict[str, float] = {}
 CACHE_ACCESS_RECENT_LOCK = threading.Lock()
-ACTIVE_METADATA_PROBES: dict[str, int] = {}
-ACTIVE_METADATA_PROBES_LOCK = threading.Lock()
 CACHE_ACCESS_RECENT_MAX_ENTRIES: Final = 1024
 UADE_VERSION_TOKEN_PARTS_MIN: Final = 2
 MEMINFO_LINE_PARTS_EXPECTED: Final = 2
@@ -1355,7 +1353,8 @@ def has_active_local_cleanup_registry_entry(directory):
 
 def is_local_lock_marker(path):
     """Return True for local lock files that signal in-flight work."""
-    return Path(path).name.endswith(".lock")
+    name = Path(path).name
+    return name.endswith(".lock") or ".metadatalock." in name
 
 
 def is_active_local_lock_marker(path, cutoff):
@@ -4138,21 +4137,16 @@ def detect_cached_module_metadata(input_path, sample_file_and_alias=None):
         )
         return metadata, cache_hash, cached_metadata
 
-    with ACTIVE_METADATA_PROBES_LOCK:
-        ACTIVE_METADATA_PROBES[cache_hash] = ACTIVE_METADATA_PROBES.get(cache_hash, 0) + 1
+    unique_metadata_lock = MODULES_DIR / f"{cache_hash}.metadatalock.{new_unique_id()}"
+    unique_metadata_lock.touch(exist_ok=True)
     try:
         metadata = detect_module_metadata(input_path)
     finally:
-        with ACTIVE_METADATA_PROBES_LOCK:
-            remaining_probes = ACTIVE_METADATA_PROBES.get(cache_hash, 1) - 1
-            if remaining_probes > 0:
-                ACTIVE_METADATA_PROBES[cache_hash] = remaining_probes
-            else:
-                ACTIVE_METADATA_PROBES.pop(cache_hash, None)
-            has_other_probes = remaining_probes > 0
+        unique_metadata_lock.unlink(missing_ok=True)
 
     if not metadata.success:
-        if not has_other_probes:
+        lock_glob = MODULES_DIR.glob(f"{cache_hash}.metadatalock.*")
+        if not any(lock_glob):
             logger.info(
                 f"Could not detect metadata for {input_path}. "
                 "Truncating file to 0 bytes to cache as invalid module."
