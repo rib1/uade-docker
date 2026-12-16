@@ -144,29 +144,31 @@ The benchmark `startTime` offsets prevent warm-stage runs from overlapping cold 
 
 ## Latest Local Benchmark Extract
 
-Latest local benchmark run on April 21, 2026:
+Latest local benchmark run on December 16, 2026 (`be2cec8`, after streaming `uade123` → `flac` pipe, FLAC-only endpoints, `requests.Session()` pooling, `256 KiB` stream chunking, and cached `/health` metadata):
 
-| Flow | Source | Avg | Median | P95 | Max | Notes |
-| --- | --- | ---: | ---: | ---: | ---: | --- |
-| Smoke endpoints overall | `smoke-summary.json` | `1.49ms` | `0.94ms` | `3.63ms` | `24.54ms` | Healthy baseline |
-| `GET /health` | `smoke-summary.json` | `2.21ms` | `1.38ms` | `5.59ms` | `14.56ms` | Fast |
-| `GET /` | `smoke-summary.json` | `1.78ms` | `0.92ms` | `6.00ms` | `24.54ms` | Fast |
-| `GET /client-config.js` | `smoke-summary.json` | `1.03ms` | `0.70ms` | `2.48ms` | `7.38ms` | Fast |
-| `GET /supported-extensions` | `smoke-summary.json` | `0.95ms` | `0.76ms` | `1.78ms` | `4.21ms` | Fast |
-| Warm upload | `conversion-summary.json` | `5.36ms` | `5.24ms` | `5.72ms` | `5.74ms` | Cache-hot |
-| Cold `convert-probed` | `conversion-summary.json` | `4.48s` | `4.43s` | `4.65s` | `4.68s` | Real conversion cost |
-| Warm `convert-probed` | `conversion-summary.json` | `3.40ms` | `3.33ms` | `4.00ms` | `4.16ms` | Cache-hit speed |
-| Multi-hash `convert-probed` | `dast-patterns-summary.json` | `4.40s` | `4.40s` | `4.40s` | `4.40s` | Single cold probed conversion |
-| Multi-hash `convert-url` TFMX | `dast-patterns-summary.json` | `13.76s` | `13.76s` | `13.76s` | `13.76s` | Slowest path |
-| Play burst full | `dast-patterns-summary.json` | `0.79ms` | `0.80ms` | `0.80ms` | `0.80ms` | Very fast once ready |
-| Play burst range | `dast-patterns-summary.json` | `0.78ms` | `0.81ms` | `0.82ms` | `0.82ms` | Very fast once ready |
+| Flow | Source | Avg | Median | P95 | Max | Apr 2026 Avg |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Smoke endpoints overall | `smoke-summary.json` | `1.44ms` | `1.15ms` | `3.66ms` | `9.12ms` | `1.49ms` |
+| `GET /health` | `smoke-summary.json` | `1.56ms` | `1.29ms` | `3.75ms` | `5.31ms` | `2.21ms` |
+| `GET /` | `smoke-summary.json` | `1.56ms` | `1.19ms` | `3.87ms` | `5.88ms` | `1.78ms` |
+| `GET /client-config.js` | `smoke-summary.json` | `0.99ms` | `0.84ms` | `2.01ms` | `3.66ms` | `1.03ms` |
+| `GET /supported-extensions` | `smoke-summary.json` | `1.12ms` | `0.87ms` | `2.71ms` | `5.08ms` | `0.95ms` |
+| Warm upload | `conversion-summary.json` | `3.37ms` | `3.24ms` | `3.68ms` | `3.69ms` | `5.36ms` |
+| Cold `convert-probed` (`space_debris.mod`) | `conversion-summary.json` | `2.47s` | `2.08s` | `3.49s` | `3.74s` | `4.48s` |
+| Warm `convert-probed` | `conversion-summary.json` | `2.36ms` | `2.11ms` | `3.03ms` | `3.21ms` | `3.40ms` |
+| Cache-hit `convert-url` | `cache-summary.json` | `3.59ms` | `3.57ms` | `4.05ms` | `4.13ms` | — |
+| Streaming `play-full` (TFMX FLAC) | `streaming-summary.json` | `45.57ms` | `44.51ms` | `51.83ms` | `57.82ms` | — |
+| Streaming `play-range` | `streaming-summary.json` | `2.20ms` | `2.16ms` | `3.08ms` | `3.54ms` | — |
+| Multi-hash `convert-probed` | `dast-patterns-summary.json` | `2.11s` | `2.11s` | `2.11s` | `2.11s` | `4.40s` |
+| Multi-hash `convert-url` TFMX | `dast-patterns-summary.json` | `7.17s` | `7.17s` | `7.17s` | `7.17s` | `13.76s` |
+| Play burst full | `dast-patterns-summary.json` | `18.28ms` | `18.56ms` | `19.15ms` | `19.22ms` | `0.79ms` |
+| Play burst range | `dast-patterns-summary.json` | `0.67ms` | `0.65ms` | `0.75ms` | `0.76ms` | `0.78ms` |
 
 Timing notes from the same run:
 
-- cold `convert-probed` was dominated by UADE render at roughly `3.7s` to `4.1s`, plus FLAC compression at roughly `0.53s` to `0.64s`
-- TFMX `convert-url` was dominated by UADE render at roughly `12.3s` to `13.2s`, plus FLAC compression at roughly `1.29s` to `1.53s`
-- no real app errors, warnings, tracebacks, or fixture-server anomalies were observed during this run
-- the duplicate `409 processing` responses in the DAST-pattern benchmark were expected and matched the short duplicate-convert contract
+- all 5 benchmark suites (`smoke`, `conversion`, `cache`, `streaming`, `dast-patterns`) passed with `0.00%` failed requests
+- cold `convert-probed` median dropped to `2.08s` (`2.11s` single-run in `dast-patterns`) and cold TFMX `convert-url` dropped to `7.17s` (combining the streaming `uade123` → `flac` pipe with host/runtime improvements since April; see the controlled same-container `wav-5` vs. `pipe-5` A/B below for the isolated `-12.2%` pipe delta)
+- the duplicate `409 processing` responses in `dast-patterns` matched the `2s` short duplicate-convert contract (`med=2.01s`, `max=8.80s`)
 
 ## Cloud Run Semaphore Sweep
 
