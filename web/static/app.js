@@ -451,16 +451,25 @@ function toggleActivePlayback() {
   playLocalAudio({ showStatusOnError: true });
 }
 
+function setPlaybackButtonContent(button, isPlaying, text) {
+  const icon = document.createElement("span");
+  icon.className = isPlaying ? "playback-icon playback-icon-pause" : "playback-icon";
+  icon.setAttribute("aria-hidden", "true");
+  const label = document.createElement("span");
+  label.className = "button-state-text";
+  label.textContent = text;
+  button.replaceChildren(icon, label);
+}
+
 function setPlayToggleButtonState(button, { isPlaying, name, idleText }) {
-  if (isPlaying) {
-    button.replaceChildren(document.createTextNode("⏸"), createButtonStateText(button, "Pause"));
-    button.setAttribute("aria-label", `Pause ${name}`);
-    button.setAttribute("aria-pressed", "true");
-    return;
+  const label = isPlaying ? "Pause" : idleText;
+  if (button.classList.contains("playlist-play-btn")) {
+    button.textContent = label;
+  } else {
+    setPlaybackButtonContent(button, isPlaying, label);
   }
-  button.textContent = idleText;
-  button.setAttribute("aria-label", `Play ${name}`);
-  button.setAttribute("aria-pressed", "false");
+  button.setAttribute("aria-label", `${isPlaying ? "Pause" : "Play"} ${name}`);
+  button.setAttribute("aria-pressed", String(isPlaying));
   delete button.dataset.defaultAriaLabel;
 }
 
@@ -479,7 +488,7 @@ function syncPlaybackToggleButtons() {
     setPlayToggleButtonState(playBtn, {
       isPlaying: playing && hasAudio && !currentPlaylistTrackId && card.dataset.url === currentExampleUrl,
       name: playBtn.dataset.exampleName || card.querySelector("h3")?.textContent || "example",
-      idleText: playBtn.dataset.defaultText || "▶ Play",
+      idleText: playBtn.dataset.defaultText || "Play",
     });
   }
 
@@ -1869,10 +1878,8 @@ function renderPlaylistTrackItem(track, index) {
   const playBtn = document.createElement("button");
   playBtn.type = "button";
   playBtn.className = "btn btn-secondary btn-small playlist-play-btn";
-  playBtn.textContent = "Play";
   playBtn.dataset.trackName = track.name;
-  playBtn.setAttribute("aria-label", `Play ${track.name}`);
-  playBtn.setAttribute("aria-pressed", "false");
+  setPlayToggleButtonState(playBtn, { isPlaying: false, name: track.name, idleText: "Play" });
   playBtn.disabled = isUiLocked;
   playBtn.addEventListener("click", () => playPlaylistTrack(track.id, playBtn));
   actions.appendChild(playBtn);
@@ -2360,7 +2367,7 @@ function syncCastPlayerControlsUi() {
 
   if (castPlayPauseBtn) {
     const isPaused = Boolean(castRemotePlayer && castRemotePlayer.isPaused);
-    castPlayPauseBtn.textContent = isPaused ? "▶ Play" : "⏸ Pause";
+    setPlaybackButtonContent(castPlayPauseBtn, !isPaused, isPaused ? "Play" : "Pause");
     castPlayPauseBtn.disabled = !castRemotePlayer || !castRemotePlayer.canPause;
   }
 
