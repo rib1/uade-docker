@@ -18,6 +18,9 @@ module.exports = async function verifyQueueButtonLayout(browser, url) {
           const button = window.document.querySelector(".playlist-play-btn");
           const originalLabel = button.getAttribute("aria-label");
           const failuresFound = [];
+          if (button.textContent !== "Play" || button.childElementCount !== 0) {
+            failuresFound.push("ready: Play must use a text-only label");
+          }
           const checkBounds = (state) => {
             for (const control of window.document.querySelectorAll(
               ".playlist-item-actions .btn, .playlist-panel-header-actions .btn",
@@ -60,8 +63,8 @@ module.exports = async function verifyQueueButtonLayout(browser, url) {
           });
           if (button.getAttribute("aria-label") !== "Pause Lizardking - Doskpop" ||
               button.getAttribute("aria-pressed") !== "true" ||
-              (window.getComputedStyle(button.querySelector(".button-state-text")).display === "none") !== mobile) {
-            failuresFound.push("playing: feedback visibility or accessible name is incorrect");
+              button.textContent !== "Pause" || button.childElementCount !== 0) {
+            failuresFound.push("playing: text-only Pause label or accessible name is incorrect");
           }
           checkBounds("playing");
           window.setPlayToggleButtonState(button, {
