@@ -309,6 +309,24 @@ footer a:hover {
   transition: background-color 0.3s, color 0.3s, opacity 0.3s, box-shadow 0.3s;
 }
 
+.playback-icon {
+  display: inline-block;
+  width: 0.75em;
+  height: 0.75em;
+  background-color: currentColor;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  forced-color-adjust: none;
+}
+
+.playback-icon-pause {
+  background: linear-gradient(to right, currentColor 35%, transparent 35% 65%, currentColor 65%);
+  clip-path: none;
+}
+
+.playback-icon + .button-state-text {
+  margin-inline-start: 0.35em;
+}
+
 .btn-primary {
   background: var(--primary-dark);
   color: white;

@@ -33,7 +33,7 @@
               <span>{{ example.duration }}</span>
             </div>
             <div class="example-actions">
-              <button type="button" class="btn btn-primary play-btn" data-example-id="{{ example.id }}">▶ Play Now</button>
+              <button type="button" class="btn btn-primary play-btn" data-example-id="{{ example.id }}"><span class="playback-icon" aria-hidden="true"></span><span class="button-state-text">Play Now</span></button>
               <button type="button" class="btn btn-secondary add-playlist-btn">+ Add To Queue</button>
             </div>
           </div>
@@ -141,7 +141,7 @@
                 </div>
                 <div class="cast-player-row">
                   <button type="button" id="cast-play-pause-btn" class="btn btn-secondary btn-small" aria-label="Play or pause Cast playback">
-                    ⏸ Pause
+                    <span class="playback-icon playback-icon-pause" aria-hidden="true"></span><span class="button-state-text">Pause</span>
                   </button>
                   <input type="range" id="cast-seek-slider" class="cast-seek-slider" min="0" max="100" step="1" value="0" aria-label="Seek Cast playback position">
                   <button type="button" id="cast-mute-btn" class="btn btn-secondary btn-small" aria-label="Mute or unmute Cast audio" aria-pressed="false">

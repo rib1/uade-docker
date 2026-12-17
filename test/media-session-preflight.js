@@ -113,7 +113,7 @@ module.exports = async function verifyMediaSessionNavigation(browser, url) {
         throw new Error(`The ${source} Add To Queue button must stop spinning and restore its label after autoplay.`);
       }
       const queuePlayBtn = page.locator(".playlist-play-btn");
-      if (await queuePlayBtn.textContent() !== "⏸ Pause" ||
+      if (await queuePlayBtn.textContent() !== "Pause" ||
           await queuePlayBtn.getAttribute("aria-pressed") !== "true") {
         throw new Error("The active queue Play button must show the Pause toggle while playing.");
       }
@@ -236,7 +236,7 @@ module.exports = async function verifyMediaSessionNavigation(browser, url) {
       await page.waitForFunction(() =>
         !window.document.getElementById("audio-player").paused &&
         window.document.querySelector(".playlist-item.active .playlist-play-btn")
-          .textContent === "⏸ Pause",
+          .textContent === "Pause",
       null, { timeout: 5000 });
       if (convertUrlRequests !== countBeforeDelayedClick) {
         throw new Error("Clicking Play again while metadata is still pending must resume without re-converting.");
