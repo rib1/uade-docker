@@ -2,7 +2,7 @@
 # Dependabot tracks these `image` tags via the Docker Compose ecosystem in `/test`.
 services:
   hadolint:
-    image: hadolint/hadolint:v2.15.1
+    image: hadolint/hadolint:v2.16.1
   actionlint:
     image: rhysd/actionlint:1.7.12
   gitleaks:
