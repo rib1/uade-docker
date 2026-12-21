@@ -460,7 +460,11 @@ if [ "$RUN_MODERN_WEB_GUIDANCE" = true ]; then
     print_header "Modern Web Guidance - Manual Modernization Scan"
     echo "Scanning web/ for advisory modernization candidates (telemetry disabled)..."
     if command -v modern-web-guidance >/dev/null 2>&1; then
-        OUTPUT=$(DISABLE_TELEMETRY=1 modern-web-guidance legacy-scan "${PROJECT_ROOT}/web" --telemetry=false --json 2>&1)
+        MWG_ARGS=(legacy-scan "${PROJECT_ROOT}/web" --json)
+        if modern-web-guidance --help 2>&1 | grep -q -- '--telemetry=false'; then
+            MWG_ARGS+=(--telemetry=false)
+        fi
+        OUTPUT=$(DISABLE_TELEMETRY=1 modern-web-guidance "${MWG_ARGS[@]}" 2>&1)
         EXIT_CODE=$?
     else
         COMPOSE_PROJECT_ROOT="${PROJECT_ROOT}"
