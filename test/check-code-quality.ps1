@@ -315,7 +315,7 @@ if ($ModernWebGuidance) {
         -f (Join-Path $ProjectRoot "docker-compose.yml") `
         -f (Join-Path $ProjectRoot "test/docker-compose.quality.yml") `
         run --rm --build --no-deps -e DISABLE_TELEMETRY=1 `
-        --entrypoint modern-web-guidance quality-check legacy-scan web --json 2>&1
+        --entrypoint modern-web-guidance quality-check legacy-scan web --telemetry=false --json 2>&1
     $exitCode = $LASTEXITCODE
     if ($exitCode -eq 0) {
         Write-Host ($output -join "`n")
