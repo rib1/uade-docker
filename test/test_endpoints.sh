@@ -2257,6 +2257,47 @@ test_health_endpoint() {
         exit 1
     fi
 
+    REQUIRED_CONFIG_KEYS=(
+        "max_upload_size_mb"
+        "max_download_size_mb"
+        "max_concurrent_conversions"
+        "conversion_timeout_seconds"
+        "duplicate_conversion_wait_seconds"
+        "conversion_lock_poll_seconds"
+        "local_lock_poll_seconds"
+        "rate_limiting_enabled"
+        "rate_limit_per_hour"
+        "conversion_rate_limit_per_minute"
+        "download_rate_limit_per_minute"
+        "probe_upload_rate_limit_per_minute"
+        "queue_drop_file_limit"
+        "cleanup_interval_seconds"
+        "cache_cleanup_interval_seconds"
+        "cache_access_update_interval_seconds"
+    )
+    for config_key in "${REQUIRED_CONFIG_KEYS[@]}"; do
+        if ! echo "$RESPONSE" | jq -e ".config | has(\"$config_key\")" > /dev/null; then
+            echo "ERROR: Missing config key '$config_key' in health response"
+            echo "Response: $RESPONSE"
+            exit 1
+        fi
+    done
+
+    INTERNAL_CONFIG_KEYS=(
+        "rate_limit_trusted_proxy_hops"
+        "disable_ssl_verify"
+        "health_include_cache_debug"
+        "log_play_origin"
+        "test_mode_enabled"
+    )
+    for internal_key in "${INTERNAL_CONFIG_KEYS[@]}"; do
+        if echo "$RESPONSE" | jq -e ".config | has(\"$internal_key\")" > /dev/null; then
+            echo "ERROR: Internal config key '$internal_key' should not be exposed in /health"
+            echo "Response: $RESPONSE"
+            exit 1
+        fi
+    done
+
     MAX_CONCURRENT_CONVERSIONS=$(echo "$RESPONSE" | jq -r .config.max_concurrent_conversions)
     if [[ ! "$MAX_CONCURRENT_CONVERSIONS" =~ ^[0-9]+$ ]]; then
         echo "ERROR: config.max_concurrent_conversions is not numeric: $MAX_CONCURRENT_CONVERSIONS"
