@@ -43,6 +43,12 @@ select = [
     "B912", # Python 3.14 map() requires an explicit strict= choice
     "BLE001", # blind-except
     "C4",  # flake8-comprehensions
+    "DTZ", # flake8-datetimez
+    "FLY", # flynt
+    "FURB", # refurb
+    "ISC", # flake8-implicit-str-concat
+    "RSE", # flake8-raise
+    "T10", # flake8-debugger
     "unnecessary-regular-expression-compile", # Ruff 0.17.2 preview rule
     "EXE002", # shebang-missing-executable-file
     "PIE", # flake8-pie
@@ -61,6 +67,7 @@ select = [
     "TC",  # flake8-type-checking
     "TID", # flake8-tidy-imports
     "TRY004", # type-check-without-type-error
+    "TRY401", # redundant-exception-in-logging-message
     "RET", # flake8-return
     "RUF", # Ruff-specific rules
     "PTH", # pathlib best practices
@@ -82,6 +89,7 @@ select = [
     "RUF202", # renamed selectors in Ruff configuration (preview)
 ]
 ignore = [
+    "ISC001", # Conflicts with Ruff formatter
     "S101", # Ignore `assert` statements, which are used in test scripts
     "S104", # Ignore `bind_all_interfaces` for the local dev server
 ]
