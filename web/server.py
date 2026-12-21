@@ -3824,8 +3824,8 @@ def test_create_stale_conversion_lock():
                 "metadata_shape": metadata_shape,
             }
         )
-    except Exception as e:
-        logger.exception("Error creating stale lock: %s", e)
+    except Exception:
+        logger.exception("Error creating stale lock")
         return json_response({"error": "Failed to create stale conversion lock"}, 500)
 
 
