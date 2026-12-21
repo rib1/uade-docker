@@ -3630,14 +3630,76 @@ HEALTH_BINARIES: Final[dict[str, bool]] = {
 }
 
 
-@app.route("/health")
-@limiter.exempt
-def health():
-    """Health check for load balancers with detailed runtime information"""
-    binaries = dict(HEALTH_BINARIES)
+def get_runtime_config(*, include_internal: bool = False) -> dict[str, object]:
+    """Return runtime configuration for /health (public) and startup logs (full)."""
+    config: dict[str, object] = {
+        "max_upload_size_mb": MAX_UPLOAD_SIZE / (1024 * 1024),
+        "max_download_size_mb": MAX_DOWNLOAD_SIZE / (1024 * 1024),
+        "max_concurrent_conversions": MAX_CONCURRENT_CONVERSIONS,
+        "conversion_timeout_seconds": CONVERSION_TIMEOUT_SECONDS,
+        "duplicate_conversion_wait_seconds": DUPLICATE_CONVERSION_WAIT_SECONDS,
+        "conversion_lock_poll_seconds": CONVERSION_LOCK_POLL_SECONDS,
+        "local_lock_poll_seconds": LOCAL_LOCK_POLL_SECONDS,
+        "rate_limiting_enabled": rate_limit_enabled,
+        "rate_limit_per_hour": RATE_LIMIT,
+        "conversion_rate_limit_per_minute": CONVERSION_RATE_LIMIT_PER_MINUTE,
+        "download_rate_limit_per_minute": DOWNLOAD_RATE_LIMIT,
+        "probe_upload_rate_limit_per_minute": PROBE_UPLOAD_RATE_LIMIT_PER_MINUTE,
+        "queue_drop_file_limit": QUEUE_DROP_FILE_LIMIT,
+        "cleanup_interval_seconds": CLEANUP_INTERVAL,
+        "cache_cleanup_interval_seconds": CACHE_CLEANUP_INTERVAL,
+        "cache_access_update_interval_seconds": CACHE_ACCESS_UPDATE_INTERVAL_SECONDS,
+    }
+    if include_internal:
+        config.update(
+            {
+                "rate_limit_trusted_proxy_hops": RATE_LIMIT_TRUSTED_PROXY_HOPS,
+                "disable_ssl_verify": DISABLE_SSL_VERIFY,
+                "health_include_cache_debug": HEALTH_INCLUDE_CACHE_DEBUG,
+                "log_play_origin": LOG_PLAY_ORIGIN,
+                "test_mode_enabled": is_test_features_enabled(),
+            }
+        )
+    return config
 
-    # Gather cache information (redact sensitive parts of URI)
-    cache_info = {
+
+@dataclass(frozen=True)
+class RuntimeInfo:
+    """Shared runtime metadata, cache summary, and configuration for startup logs and /health."""
+
+    mode: str
+    version: str
+    image_build_time: str | None
+    uade_version: str
+    uade_available: bool
+    python_version: str
+    os_platform: str
+    binaries: dict[str, bool]
+    cache: dict[str, object]
+    config: dict[str, object]
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize runtime metadata, cache summary, and config for JSON responses."""
+        return {
+            "mode": self.mode,
+            "version": self.version,
+            "image_build_time": self.image_build_time,
+            "uade_version": self.uade_version,
+            "uade_available": self.uade_available,
+            "python_version": self.python_version,
+            "os_platform": self.os_platform,
+            "binaries": self.binaries,
+            "cache": self.cache,
+            "config": self.config,
+        }
+
+
+def get_runtime_info(
+    *, include_cache_debug: bool = False, include_internal_config: bool = False
+) -> RuntimeInfo:
+    """Gather shared runtime metadata, cache summary, and config for startup logs and /health."""
+    binaries = dict(HEALTH_BINARIES)
+    cache_info: dict[str, object] = {
         "protocol": fs_cache.protocol,
         "initialized": not isinstance(fs_cache, GoogleCacheFilesystem) or fs_cache.initialized,
         "uri_redacted": CACHE_URI.split("://")[0] + "://***" if "://" in CACHE_URI else "***",
@@ -3648,8 +3710,28 @@ def health():
             else None
         ),
     }
-    if HEALTH_INCLUDE_CACHE_DEBUG and "file" in CACHE_PROTOCOLS:
+    if include_cache_debug and HEALTH_INCLUDE_CACHE_DEBUG and "file" in CACHE_PROTOCOLS:
         cache_info["debug"] = summarize_cache_debug_times()
+
+    return RuntimeInfo(
+        mode=get_app_mode(),
+        version=GIT_COMMIT,
+        image_build_time=IMAGE_BUILD_TIME,
+        uade_version=UADE_VERSION,
+        uade_available=binaries["uade123"],
+        python_version=PYTHON_VERSION,
+        os_platform=OS_PLATFORM,
+        binaries=binaries,
+        cache=cache_info,
+        config=get_runtime_config(include_internal=include_internal_config),
+    )
+
+
+@app.route("/health")
+@limiter.exempt
+def health():
+    """Health check for load balancers with detailed runtime information"""
+    runtime_info = get_runtime_info(include_cache_debug=True)
     temp_files_info = {
         "cleanup_status": CLEANUP_STATUSES["local"],
         "last_cleanup_at": (
@@ -3662,34 +3744,14 @@ def health():
     return json_response(
         {
             "status": "healthy",
-            "mode": get_app_mode(),
+            **runtime_info.to_dict(),
             "web_server": get_web_server_name(),
-            "version": GIT_COMMIT,
-            "image_build_time": IMAGE_BUILD_TIME,
-            "uade_version": UADE_VERSION,
             "timestamp": datetime.now(UTC).isoformat(),
             "started_at": STARTED_AT.isoformat(),
             "uptime_seconds": int(time.time() - START_TIME),
-            "uade_available": binaries["uade123"],
-            "python_version": PYTHON_VERSION,
-            "os_platform": OS_PLATFORM,
             "memory": get_memory_usage(),
             "disk": get_disk_usage(TEMP_BASE),
-            "binaries": binaries,
-            "cache": cache_info,
             "temp_files": temp_files_info,
-            "config": {
-                "max_upload_size_mb": MAX_UPLOAD_SIZE / (1024 * 1024),
-                "max_download_size_mb": MAX_DOWNLOAD_SIZE / (1024 * 1024),
-                "max_concurrent_conversions": MAX_CONCURRENT_CONVERSIONS,
-                "conversion_timeout_seconds": CONVERSION_TIMEOUT_SECONDS,
-                "duplicate_conversion_wait_seconds": DUPLICATE_CONVERSION_WAIT_SECONDS,
-                "conversion_lock_poll_seconds": CONVERSION_LOCK_POLL_SECONDS,
-                "rate_limiting_enabled": rate_limit_enabled,
-                "cleanup_interval_seconds": CLEANUP_INTERVAL,
-                "queue_drop_file_limit": QUEUE_DROP_FILE_LIMIT,
-                "probe_upload_rate_limit_per_minute": PROBE_UPLOAD_RATE_LIMIT_PER_MINUTE,
-            },
         }
     )
 
@@ -5621,22 +5683,32 @@ def log_queue_probe_capacity_warning():
     )
 
 
-logger.info(
-    "Starting UADE Web Player "
-    f"(commit: {GIT_COMMIT}, build_time: {IMAGE_BUILD_TIME}) on port {PORT}"
-)
-logger.info(f"Max upload size: {MAX_UPLOAD_SIZE / 1024 / 1024}MB")
-logger.info(f"Max download size: {MAX_DOWNLOAD_SIZE / 1024 / 1024}MB")
-logger.info(f"Rate limit: {RATE_LIMIT}/hour (enabled: {rate_limit_enabled})")
-logger.info(f"Max concurrent conversions: {MAX_CONCURRENT_CONVERSIONS}")
-logger.info(f"Conversion timeout: {CONVERSION_TIMEOUT_SECONDS}s")
-logger.info(f"Duplicate conversion wait: {DUPLICATE_CONVERSION_WAIT_SECONDS}s")
-logger.info(f"Conversion lock poll interval: {CONVERSION_LOCK_POLL_SECONDS}s")
-logger.info(f"Queue drop file limit: {QUEUE_DROP_FILE_LIMIT}")
-logger.info(f"Probe upload rate limit: {PROBE_UPLOAD_RATE_LIMIT_PER_MINUTE}/minute")
-logger.info(f"Cache URI: {CACHE_URI}")
-logger.info(f"Cleanup interval: {CLEANUP_INTERVAL}s")
-logger.info(f"Cache cleanup interval: {CACHE_CLEANUP_INTERVAL}s")
+def log_startup_config() -> None:
+    """Log startup metadata, cache summary, and essential runtime configuration."""
+    runtime_info = get_runtime_info(include_internal_config=True)
+    cache_info = runtime_info.cache
+    logger.info(
+        "Starting UADE Web Player "
+        "(mode: %s, commit: %s, build_time: %s, uade_version: %s, python: %s) on port %s",
+        runtime_info.mode,
+        runtime_info.version,
+        runtime_info.image_build_time,
+        runtime_info.uade_version,
+        runtime_info.python_version,
+        PORT,
+    )
+    logger.info("Binaries: %s", runtime_info.binaries)
+    logger.info(
+        "Cache URI: %s (protocol: %s, initialized: %s)",
+        CACHE_URI,
+        cache_info["protocol"],
+        cache_info["initialized"],
+    )
+    for key, value in runtime_info.config.items():
+        logger.info("Config %s: %s", key, value)
+
+
+log_startup_config()
 log_queue_probe_capacity_warning()
 
 # GCS loading and cleanup wait for cache use; other backends keep startup cleanup.

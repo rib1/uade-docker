@@ -283,7 +283,7 @@ Returns comprehensive server health status, including:
 - **Runtime Stats**: Process startup time (`started_at`), uptime, Python version, OS platform, and the web server.
 - **System Resources**: Memory and disk usage statistics (Linux only for memory).
 - **Dependency Check**: Availability verification for `uade123`, `flac`, `lha`, and `unzip` binaries.
-- **Configuration**: Redacted cache URI/protocol, cache initialization state, and service limits (max sizes, rate limiting status). Health checks do not initialize GCS or inspect bucket contents.
+- **Configuration**: Redacted cache URI/protocol, cache initialization state, and public operational limits (`config`, shared with startup logs: size limits, conversion/lock limits, rate limits, and cleanup/cache intervals; internal settings such as proxy hops, TLS verification, debug/logging, and test-mode flags stay in startup logs only). Health checks do not initialize GCS or inspect bucket contents.
 - **Optional Cache Debug Times**: For local storage only, when `HEALTH_INCLUDE_CACHE_DEBUG=1`, includes cache timing
   summaries for `oldest_entry_at`, `newest_entry_at`, `oldest_accessed_at`, and `newest_accessed_at`.
 
@@ -473,6 +473,7 @@ MAX_CONCURRENT_CONVERSIONS: 2 # Max concurrent heavy UADE/FLAC conversions per p
 DISABLE_SSL_VERIFY: 0 # Set to 1 to disable SSL verification for corporate proxies (Zscaler)
 GIT_COMMIT: unknown # Git commit hash (set automatically at build time)
 UADE_TEST_MODE: 0 # Set to 1 to enable test mode (allows internal test server access)
+LOG_PLAY_ORIGIN: 0 # Optional: log method, Origin, whether Range is present, and User-Agent on /play requests
 HEALTH_INCLUDE_CACHE_DEBUG: 1 # Optional: add local-cache timing summaries to /health
 ```
 
