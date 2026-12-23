@@ -1190,6 +1190,9 @@ SUPPORTED_FORMATS_TEXT: Final[str] = _render_supported_formats_text()
 PLAYABLE_MODULE_EXTENSIONS: Final[frozenset[str]] = MODULE_FILE_EXTENSIONS | frozenset(
     entry["pattern_data"] for entry in DUAL_FILE_MODULES
 )
+_DOTTED_PLAYABLE_MODULE_EXTENSIONS: Final[frozenset[str]] = frozenset(
+    ext for ext in PLAYABLE_MODULE_EXTENSIONS if "." in ext
+)
 _DUAL_FILE_SUFFIXES: Final[frozenset[str]] = frozenset(
     suffix
     for entry in DUAL_FILE_MODULES
@@ -2236,9 +2239,15 @@ def _normalise_archive_member(name):
 def _archive_member_is_playable(name):
     """Return whether an archive member name can identify a primary module."""
     basename = posixpath.basename(name)
+    lower_basename = basename.lower()
     ext = Path(basename).suffix.lower()[1:].strip()
-    prefix = basename.lower().split(".")[0].strip()
-    return ext in PLAYABLE_MODULE_EXTENSIONS or prefix in PLAYABLE_MODULE_EXTENSIONS
+    prefix = lower_basename.split(".")[0].strip()
+    if ext in PLAYABLE_MODULE_EXTENSIONS or prefix in PLAYABLE_MODULE_EXTENSIONS:
+        return True
+    return any(
+        lower_basename.startswith(f"{token}.") or lower_basename.endswith(f".{token}")
+        for token in _DOTTED_PLAYABLE_MODULE_EXTENSIONS
+    )
 
 
 def _select_archive_members(member_names):
@@ -5144,9 +5153,10 @@ def guess_dual_file_sample_url(url: str) -> str | None:
     if guessed_segment is None:
         return None
 
+    encoded_parent = urllib.parse.quote(parent, safe="/%:@!$&'()*+,;=-._~")
     encoded_segment = urllib.parse.quote(guessed_segment, safe=":@!$&'()*+,;=-._~")
     return urllib.parse.urlunsplit(
-        (parsed.scheme, parsed.netloc, f"{parent}{sep}{encoded_segment}", parsed.query, "")
+        (parsed.scheme, parsed.netloc, f"{encoded_parent}{sep}{encoded_segment}", parsed.query, "")
     )
 
 
@@ -5262,6 +5272,7 @@ def ensure_sample_alias(sample_path, sample_alias_path):
 def prepare_remote_module_source(url, sample_url=None):
     """Validate, download, and resolve a remote module source for probe/convert routes."""
     remote_prepare_started_at = time.perf_counter()
+    raw_url = url
     try:
         # Validate raw syntax on both URLs before resolving DNS for either.
         _validate_raw_remote_url(url, context="prepare_remote_module_source (module URL)")
@@ -5302,8 +5313,8 @@ def prepare_remote_module_source(url, sample_url=None):
     sample_url_is_guessed = False
     preserve_primary_on_failure = False
     if not sample_url:
-        guessed_sample_url = guess_dual_file_sample_url(url)
-        if guessed_sample_url and guessed_sample_url != url:
+        guessed_sample_url = guess_dual_file_sample_url(raw_url)
+        if guessed_sample_url and guessed_sample_url != raw_url:
             try:
                 _validate_raw_remote_url(
                     guessed_sample_url,

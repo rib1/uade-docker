@@ -2503,6 +2503,55 @@ test_supported_extensions_and_formats() {
     echo "SUCCESS: /supported-extensions and /supported-formats passed all checks."
 }
 
+test_dual_file_auto_guess_cold_cache() {
+    local test_name="$1"
+    local raw_url="$2"
+    local sample_glob="$3"
+    local expected_player="$4"
+    local expected_subsongs="$5"
+    local check_durations="$6"
+    local unique_url
+    unique_url="${raw_url}?auto_guess_cold=$(date +%s%N)"
+
+    echo "--- Testing Cold-Cache Dual-File Auto-Guess: $test_name ---"
+
+    local before_count after_count http_code_body http_code body
+    before_count=$(find /uade-tmp/modules -maxdepth 1 -type f -name "$sample_glob" | wc -l)
+
+    http_code_body=$(_perform_convert_url_call "$unique_url" "")
+    http_code=$(echo "$http_code_body" | head -n1)
+    body=$(echo "$http_code_body" | tail -n1)
+
+    if [ "$http_code" -ne 200 ]; then
+        echo "ERROR: Expected HTTP 200 for cold-cache auto-guess '$test_name', got $http_code"
+        echo "Response: $body"
+        exit 1
+    fi
+
+    if ! echo "$body" | jq -e \
+        --arg player "$expected_player" \
+        --argjson subsongs "$expected_subsongs" \
+        --arg check_durations "$check_durations" '
+        .url_cached == false
+        and .subsongs == $subsongs
+        and ($player == "" or .player_format == $player)
+        and ($check_durations != "true" or ((.subsong_durations | length) == $subsongs))
+    ' > /dev/null; then
+        echo "ERROR: Cold-cache auto-guess metadata/cache assertion failed for '$test_name'"
+        echo "Response: $body"
+        exit 1
+    fi
+
+    after_count=$(find /uade-tmp/modules -maxdepth 1 -type f -name "$sample_glob" | wc -l)
+    if [ "$after_count" -le "$before_count" ]; then
+        echo "ERROR: Expected companion sample matching '$sample_glob' to be downloaded into /uade-tmp/modules (before=$before_count, after=$after_count)"
+        exit 1
+    fi
+
+    echo "SUCCESS: Cold-cache auto-guess '$test_name' fetched companion sample and converted cleanly."
+    echo ""
+}
+
 # Verify security headers and ensure health output does not disclose traceback,
 # secret, or container filesystem details.
 test_security_headers_and_health_disclosure() {
@@ -3651,11 +3700,11 @@ test_metadata_extraction "Custom module" "https://zakalwe.fi/uade/amiga-music/cu
 test_metadata_extraction "LHA: Custom module with multiple files" "$CUSTOM_MULTI_LHA_URL" "" "" "Custom" "Custom" 8
 test_concurrent_lha_probe_requests
 test_metadata_extraction "Partial metadata" "$LOCAL_TEST_SERVER_URL/fixtures/modules/cannon_fodder_intro.sng" "$LOCAL_TEST_SERVER_URL/fixtures/modules/cannon_fodder_intro.ins" "" "" "Richard Joseph Player" 2
-test_metadata_extraction "Auto-guessed sample file (suffix .sng -> .ins)" "$LOCAL_TEST_SERVER_URL/fixtures/modules/cannon_fodder_intro.sng" "" "" "" "Richard Joseph Player" 2
+test_dual_file_auto_guess_cold_cache "Suffix .sng -> .ins with encoded parent path" "$LOCAL_TEST_SERVER_URL/fixtures/modules/Auto%20Guess/cannon_fodder_intro.sng" "cannon_fodder_intro_*.ins" "Richard Joseph Player" 2 "false"
 
 # Subsong duration tests
 test_subsong_durations "Multi-subsong TFMX module" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/mdat.turrican%202%20level%200-intro" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/smpl.turrican%202%20level%200-intro" 3
-test_subsong_durations "Auto-guessed TFMX sample file (prefix mdat. -> smpl.)" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/mdat.turrican%202%20level%200-intro" "" 3
+test_dual_file_auto_guess_cold_cache "Prefix mdat. -> smpl. with encoded parent path" "$LOCAL_TEST_SERVER_URL/fixtures/modules/Auto%20Guess/mdat.turrican%202%20level%200-intro" "smpl.turrican*" "" 3 "true"
 test_subsong_durations "Single subsong module" "https://modland.com/pub/modules/Protracker/Captain/space_debris.mod" "" 1
 
 # Filename extraction tests
