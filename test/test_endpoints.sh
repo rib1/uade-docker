@@ -2393,6 +2393,116 @@ test_health_endpoint() {
     echo ""
 }
 
+test_supported_extensions_and_formats() {
+    echo "--- Testing Supported Extensions and Formats Endpoints ---"
+    EXT_RESPONSE=$(curl -fsS "$BASE_URL/supported-extensions")
+    if ! echo "$EXT_RESPONSE" | jq -e '
+        type == "array"
+        and (length >= 300)
+        and index(".mod") != null
+        and index(".octamed") != null
+        and index(".p61a") != null
+        and index(".custom") != null
+        and index(".lha") != null
+        and index(".zip") != null
+        and index(".smpl") == null
+        and index(".smp") == null
+        and index(".ins") == null
+        and index(".!pm!") == null
+        and index(".hvl") == null
+        and index(".dbm") == null
+    ' > /dev/null; then
+        echo "ERROR: /supported-extensions did not match expected eagleplayer.conf contract"
+        echo "Response: $EXT_RESPONSE"
+        exit 1
+    fi
+
+    FMT_TEXT_HEADERS=$(curl -fsSI "$BASE_URL/supported-formats")
+    if ! echo "$FMT_TEXT_HEADERS" | grep -iq "^Vary:.*Accept"; then
+        echo "ERROR: /supported-formats plain-text response missing Vary: Accept header"
+        echo "Headers: $FMT_TEXT_HEADERS"
+        exit 1
+    fi
+
+    FMT_JSON_HEADERS=$(curl -fsSI "$BASE_URL/supported-formats?format=json")
+    if ! echo "$FMT_JSON_HEADERS" | grep -iq "^Vary:.*Accept"; then
+        echo "ERROR: /supported-formats JSON response missing Vary: Accept header"
+        echo "Headers: $FMT_JSON_HEADERS"
+        exit 1
+    fi
+
+    FMT_TEXT_RESPONSE=$(curl -fsS "$BASE_URL/supported-formats")
+    if ! echo "$FMT_TEXT_RESPONSE" | grep -q "== EaglePlayer Formats (" \
+        || ! echo "$FMT_TEXT_RESPONSE" | grep -q "== Packed Protracker / PTK-Prowiz (" \
+        || ! echo "$FMT_TEXT_RESPONSE" | grep -q "== Dual-File Formats (Pattern + Sample) (" \
+        || ! echo "$FMT_TEXT_RESPONSE" | grep -q "AC1D-DC1A Packer: ac1, ac1d" \
+        || ! echo "$FMT_TEXT_RESPONSE" | grep -q "OctaMED:" \
+        || ! echo "$FMT_TEXT_RESPONSE" | grep -q "mdat + smpl"; then
+        echo "ERROR: /supported-formats text view missing expected grouped sections"
+        echo "Response: $FMT_TEXT_RESPONSE"
+        exit 1
+    fi
+
+    FMT_RESPONSE=$(curl -fsS "$BASE_URL/supported-formats?format=json")
+    if ! echo "$FMT_RESPONSE" | jq -e '
+        (.count >= 350)
+        and (.format_count >= 150)
+        and (.formats | type == "object")
+        and ((.formats | length) == .count)
+        and (.groups.eagleplayer | type == "object")
+        and (.groups.packed_protracker | type == "object")
+        and (((.groups.eagleplayer | length) + (.groups.packed_protracker | length)) == .format_count)
+        and (.groups.packed_protracker["AC1D-DC1A Packer"] | index("ac1d") != null)
+        and (.groups.eagleplayer["OctaMED"] | index("octamed") != null)
+        and (.groups.dual_file | type == "array")
+        and (.groups.archives == ["lha", "zip"])
+        and (.formats.ac1d == "AC1D-DC1A Packer")
+        and (.formats.np2 == "NoisePacker 2.x")
+        and (.formats.p61 == "The Player 6.1A")
+        and (.formats.unic == "Unic Tracker")
+        and (.formats.abk == "AMOS Music Bank")
+        and (.formats.bd == "Ben Daglish")
+        and (.formats.octamed == "OctaMED")
+        and ((.formats | has("smpl")) | not)
+        and ((.formats | has("hvl")) | not)
+    ' > /dev/null; then
+        echo "ERROR: /supported-formats?format=json did not match expected eagleplayer.conf and PTK-Prowiz contract"
+        echo "Response: $FMT_RESPONSE"
+        exit 1
+    fi
+
+    INDEX_HTML=$(curl -fsS "$BASE_URL/")
+    if ! echo "$INDEX_HTML" | grep -q 'id="supported-formats-btn"' \
+        || ! echo "$INDEX_HTML" | grep -q 'id="supported-formats-dialog"' \
+        || ! echo "$INDEX_HTML" | grep -q 'href="/supported-formats"'; then
+        echo "ERROR: index page is missing the supported formats modal trigger/dialog"
+        exit 1
+    fi
+
+    MISSING_MODULE_RESP=$(curl -s -X POST -H "Content-Type: application/json" \
+        -d "{\"url\":\"$LOCAL_TEST_SERVER_URL/fixtures/missing/not-found.mod\"}" \
+        "$BASE_URL/convert-url")
+    if ! echo "$MISSING_MODULE_RESP" | jq -e '
+        .failed_role == "module" and .failed_file == "not-found.mod"
+    ' > /dev/null; then
+        echo "ERROR: failed module download response missing failed_role/failed_file"
+        echo "Response: $MISSING_MODULE_RESP"
+        exit 1
+    fi
+
+    MISSING_SAMPLE_RESP=$(curl -s -X POST -H "Content-Type: application/json" \
+        -d "{\"url\":\"$LOCAL_TEST_SERVER_URL/fixtures/modules/cannon_fodder_intro.sng\",\"sample_url\":\"$LOCAL_TEST_SERVER_URL/fixtures/missing/missing.ins\"}" \
+        "$BASE_URL/convert-url")
+    if ! echo "$MISSING_SAMPLE_RESP" | jq -e '
+        .failed_role == "sample" and .failed_file == "missing.ins"
+    ' > /dev/null; then
+        echo "ERROR: failed sample download response missing failed_role/failed_file"
+        echo "Response: $MISSING_SAMPLE_RESP"
+        exit 1
+    fi
+    echo "SUCCESS: /supported-extensions and /supported-formats passed all checks."
+}
+
 # Verify security headers and ensure health output does not disclose traceback,
 # secret, or container filesystem details.
 test_security_headers_and_health_disclosure() {
@@ -2609,6 +2719,12 @@ test_client_config_consistency() {
         echo "ERROR: client-config.js does not match health rate_limiting_enabled"
         echo "client-config.js: $CONFIG_JS"
         echo "Health response: $HEALTH_RESPONSE"
+        exit 1
+    fi
+
+    if [[ "$CONFIG_JS" != *'"dualFileModules":['* ]] || [[ "$CONFIG_JS" != *'"pattern_data":"mdat"'* ]]; then
+        echo "ERROR: client-config.js is missing dualFileModules"
+        echo "client-config.js: $CONFIG_JS"
         exit 1
     fi
 
@@ -3535,9 +3651,11 @@ test_metadata_extraction "Custom module" "https://zakalwe.fi/uade/amiga-music/cu
 test_metadata_extraction "LHA: Custom module with multiple files" "$CUSTOM_MULTI_LHA_URL" "" "" "Custom" "Custom" 8
 test_concurrent_lha_probe_requests
 test_metadata_extraction "Partial metadata" "$LOCAL_TEST_SERVER_URL/fixtures/modules/cannon_fodder_intro.sng" "$LOCAL_TEST_SERVER_URL/fixtures/modules/cannon_fodder_intro.ins" "" "" "Richard Joseph Player" 2
+test_metadata_extraction "Auto-guessed sample file (suffix .sng -> .ins)" "$LOCAL_TEST_SERVER_URL/fixtures/modules/cannon_fodder_intro.sng" "" "" "" "Richard Joseph Player" 2
 
 # Subsong duration tests
 test_subsong_durations "Multi-subsong TFMX module" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/mdat.turrican%202%20level%200-intro" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/smpl.turrican%202%20level%200-intro" 3
+test_subsong_durations "Auto-guessed TFMX sample file (prefix mdat. -> smpl.)" "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/mdat.turrican%202%20level%200-intro" "" 3
 test_subsong_durations "Single subsong module" "https://modland.com/pub/modules/Protracker/Captain/space_debris.mod" "" 1
 
 # Filename extraction tests
@@ -3582,6 +3700,8 @@ test_convert_probed_not_found
 test_convert_probed_bad_request
 test_convert_probed_non_string_filename
 test_convert_probed_wrong_method
+
+test_supported_extensions_and_formats
 
 print_endpoint_coverage_summary
 
