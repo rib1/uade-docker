@@ -152,14 +152,14 @@ Drag and drop .mod, .ahx, or other module files directly into the browser.
 **Supported formats:**
 
 - Individual modules (mod., .ahx, .tfmx, .okta, .sid, etc.)
-- Full list of supported formats: <https://gitlab.com/uade-music-player/uade/-/tree/master/players>
+- Full list of supported formats: click **200+ Amiga music formats** in the footer, visit `/supported-formats` (plain text or `?format=json`), or browse <https://gitlab.com/uade-music-player/uade/-/tree/master/players>
 - Modules inside LHA (.lha) and ZIP (.zip) archives are automatically extracted and played.
 
 ### 3. Download from URL
 
 Paste a Modland, ModArchive or other URL to download and convert automatically. This section also supports dual-file modules.
 
-For dual-file modules (e.g., TFMX, RJP), you can expand the details section to provide an optional second URL for the sample data.
+For dual-file modules (e.g., TFMX `mdat.*`/`smpl.*`, Richard Joseph Player `rjp.*`/`smp.*`, `*.sng`/`*.ins`), pasting the primary URL automatically guesses the companion sample URL and expands the optional sample URL field so you can review, edit, or clear it before converting. If a download fails, the error identifies whether the module file or sample file could not be fetched.
 
 > **Tip:** If the module has been converted before, the player will instantly serve it from cache and display a "From cache" message.
 
@@ -310,9 +310,11 @@ Content-Type: application/json
 
 {
   "url": "https://modland.com/pub/modules/...",
-  "sample_url": "https://..." // Optional
+  "sample_url": "https://..." // Optional; auto-guessed for known dual-file formats when omitted
 }
 ```
+
+When `sample_url` is omitted for a recognized dual-file pattern (such as `mdat.*` → `smpl.*` or `*.sng` → `*.ins`), the server attempts a best-effort download of the guessed companion sample file and falls back to the primary module if unavailable. Download error responses include `failed_role` (`"module"` or `"sample"`) and sanitized `failed_file` so callers know which file failed.
 
 If another request is currently converting the exact same module (based on content hash) and it takes longer than the brief duplicate-wait budget (typically 2 seconds), the server returns an HTTP `409 Conflict` response instead of blocking the request:
 
@@ -340,9 +342,11 @@ Content-Type: application/json
 
 {
   "url": "https://modland.com/pub/modules/...",
-  "sample_url": "https://..." // Optional
+  "sample_url": "https://..." // Optional; auto-guessed for known dual-file formats when omitted
 }
 ```
+
+When `sample_url` is omitted for a recognized dual-file pattern (such as `mdat.*` → `smpl.*` or `*.sng` → `*.ins`), the server attempts a best-effort download of the guessed companion sample file and falls back to the primary module if unavailable. Download error responses include `failed_role` (`"module"` or `"sample"`) and sanitized `failed_file` so callers know which file failed.
 
 Typical response:
 
@@ -437,6 +441,16 @@ Content-Type: application/json
   "url": "https://modland.com/pub/modules/Protracker/Captain/space_debris.mod"
 }
 ```
+
+### Supported Formats & Extensions
+
+```http
+GET /supported-formats             # Grouped plain-text list (EaglePlayer, Packed Protracker, Dual-File, Archives)
+GET /supported-formats?format=json # Structured JSON map and grouped format lists
+GET /supported-extensions          # JSON array of supported file extensions for <input accept>
+```
+
+Supported prefixes and postfixes are loaded directly from UADE's `/usr/local/share/uade/eagleplayer.conf` at startup so they stay aligned with the installed UADE base image, with distinct human-friendly names preserved for `PTK-Prowiz` packed Protracker formats.
 
 ### Stream/Download Converted Audio
 

@@ -103,6 +103,7 @@ ZIP_FILE_TYPE_MASK: Final = 0o170000
 ZIP_SYMLINK_TYPE: Final = 0o120000
 GIT_BIN: Final = "/usr/bin/git"
 UADE123_BIN: Final = "/usr/local/bin/uade123"
+UADE_EAGLEPLAYER_CONF: Final = Path("/usr/local/share/uade/eagleplayer.conf")
 FLAC_BIN: Final = "/usr/bin/flac"
 LHA_BIN: Final = "/usr/bin/lha"
 AUDIO_STREAM_CHUNK_SIZE: Final = 256 * 1024
@@ -306,6 +307,7 @@ QUEUE_DROP_FILE_LIMIT: Final = int(os.getenv("QUEUE_DROP_FILE_LIMIT", "20"))
 PORT: Final = int(os.getenv("PORT", "5000"))
 DISABLE_SSL_VERIFY: Final = os.getenv("DISABLE_SSL_VERIFY", "0") == "1"  # For corporate proxies
 HTTP_CLIENT_ERROR_MIN: Final = 400
+HTTP_CONFLICT: Final = 409
 HTTP_SERVER_ERROR_MIN: Final = 500
 HTTP_BAD_GATEWAY: Final = 502
 INVALID_MODULE_ERROR: Final = (
@@ -867,172 +869,330 @@ def maybe_cleanup_before_request():
     cleanup_cache_files(force=False)
 
 
-# Common Amiga module extensions and prefixes for detection module files in archives
-MODULE_FILE_EXTENSIONS: Final = {
-    "aam",  # Art And Magic
-    "abk",  # AMOS Music Bank
-    "ac1d",  # AC1D-DC1A Packer
-    "adsc",  # Audio Sculpture
-    "agi",  # Sierra AGI
-    "ahx",  # Abyss' Highest eXperience
-    "alp",  # Alcatraz Packer
-    "amc",  # A.M.Composer 1.2
-    "aon",  # Art Of Noise
-    "aon8",  # Art Of Noise 8 voices
-    "ash",  # Ashley Hogg
-    "ast",  # Actionamics Sound Tool
-    "bd",  # Benn Daglish
-    "bds",  # Benn Daglish SID
-    "bp",  # BP SoundMon 2.x
-    "bp3",  # BP SoundMon 3
-    "bsi",  # Future Composer BSI
-    "bss",  # Beathoven Synthesizer
-    "bye",  # Andrew Parton
-    "chan",  # Channel Players
-    "cin",  # Cinemaware
-    "cm",  # CustomMade
-    "core",  # Core Design
-    "cust",  # Custom module, including player routines
-    "dbm",  # DIGI Booster 2.x and 3.x
-    "dh",  # David Hanney
-    "di",  # Digital Illusions aka GrapeTracker
-    "digi",  # DIGI Booster 1.x
-    "dl",  # Dave Lowe
-    "dll",  # Digital Mugician successor of SidMon
-    "dln",  # Dave Lowe New
-    "dm",  # Delta Music
-    "dm2",  # Delta Music 2
-    "dmu",  # Digital Mugician
-    "dp",  # Delta Packer
-    "dsc",  # Digital Sonix & Chrome
-    "dsr",  # Desire
-    "dw",  # David Whittaker
-    "dz",  # Darius Zendeh Mod
-    "ems",  # Editeur Musical Sequentiel
-    "ex",  # Fashion Tracker
-    "fc",  # Future Composer 1.0 - 1.3
-    "fc13",  # Future Composer 1.3
-    "fc14",  # Future Composer 1.4
-    "fp",  # Future Player
-    "fred",  # Fred Gray (Editor)
-    "fw",  # FWMP
-    "gmc",  # Game Music Creator
-    "gray",  # FredMon
-    "hd",  # Howie Davies
-    "hip",  # Hippel
-    "hip7",  # Hippel 7V
-    "hipc",  # Hippel COSO
-    "hvl",  # Hively Tracker
-    "ims",  # Images
-    "instr",
-    "jam",  # JamCracker
-    "jcb",  # Jason Brooke
-    "jd",  # Special FX
-    "jmf",  # Janko Mrsic-Flogel
-    "jo",  # Jesper Olsen
-    "jpn",  # Jason Page
-    "jpo",  # Steve Turner
-    "jt",  # Jeroen Tel
-    "kh",  # Kris Hatlelid
-    "lme",  # Leggless Music Editor
-    "mc",  # Mark Cooksey
-    "mcmd",
-    "md",  # Mike Davies
-    "med",  # OctaMED
-    "mfp",  # Magnetic Fields Packer
-    "mii",  # Mark II Sound-System
-    "mmd0",  # OctaMED MMD0
-    "mmd1",  # OctaMED MMD1
-    "mmd2",  # OctaMED MMD2
-    "mmd3",  # OctaMED MMD3
-    "mmdc",  # OctaMED MMDC
-    "mod",  # NoiseTracker, Protracker, StarTrekker and derivatives
-    "mok",  # Silmarils
-    "mon",  # M.O.N Old / New
-    "mug",  # Digital Mugician
-    "mug2",  # Mugician II
-    "mus",  # Sidplayer / Stereo Sidplayer
-    "mw",  # Martin Walker
-    "mxtx",  # MaxTrax
-    "np2",  # NoisePacker 2.x
-    "np3",  # NoisePacker 3.x
-    "ntp",  # NovoTrade Packer
-    "okt",  # Oktalyzer
-    "okta",  # Oktalyzer
-    "osp",  # Synth Pack
-    "p4x",  # The Player 4.x
-    "p60",  # The Player 6.x
-    "pap",  # Pierre Adane Packer
-    "pha",  # Pha Packer
-    "pp21",  # ProPacker 2.1
-    "pp30",  # ProPacker 3.0
-    "pr1",  # Promizer
-    "pru2",  # Prorunner 2.0
-    "prun",  # Prorunner 1.0
-    "ps",  # Paul Shields
-    "psa",  # Professional Sound Artists
-    "psf",  # Soundfactory
-    "puma",  # PumaTracker
-    "pvp",  # Peter Verswyvelen Packer
-    "rh",  # Rob Hubbard
-    "rho",  # Rob Hubbard Old
-    "rk",  # Ron Klaren
-    "sa",  # Sonic Arranger
-    "sb",  # Steve Barrett
-    "sc",  # SoundControl
-    "scn",  # Sean Connolly
-    "scr",  # Sean Conran
-    "sct",  # Soundcontrol
-    "scumm",  # SCUMM
-    "sdr",  # Synth Dream
-    "sfx",  # SoundFX
-    "sid",  # SidMon 1
-    "sid2",  # SidMon 2
-    "sm",  # Sound Master
-    "smod",  # Future Composer 1.0 - 1.3
-    "smus",
-    "sng",  # Synder SNG-Player
-    "snk",  # Paul Summers
-    "snx",  # Sonix Music Driver
-    "sonic",  # Sonic Arranger
-    "spl",  # Sound Programming Language
-    "ss",  # Speedy System
-    "ssd",  # Paul Robotham
-    "st26",  # SoundTracker 2.6
-    "sun",  # SunTronic
-    "syn",  # Synthesis / Synder SNG-Player
-    "tb3",  # Trackerpacker 3
-    "tf",  # Follin Player II
-    "tfm",  # TFMX
-    "tfmx",  # TFMX
-    "tfx",  # TFMX
-    "thx",  # original name for the AHX
-    "tme",  # The Musical Enlightenment
-    "tw",  # Sound Images
-    "vss",  # Voodoo Supreme Synthesizer
-    "wb",  # Wally Beben
-    "ym",
-}
-
 DUAL_FILE_MODULES: Final = [
     {"pattern_data": "dns", "sample_data": "smp"},  # Dynamic Synthesizer
     {"pattern_data": "dum", "sample_data": "ins"},  # Infogrames
     {"pattern_data": "han", "sample_data": "smp"},  # Digital Sound Creations
+    {"pattern_data": "hst", "sample_data": "smp"},  # Jochen Hippel ST
+    {"pattern_data": "max", "sample_data": "smp"},  # Maximum Effect
     {"pattern_data": "mdat", "sample_data": "smpl"},  # TFMX (V7, Pro)
+    {"pattern_data": "mdst", "sample_data": "smpl"},  # TFMX ST
+    {"pattern_data": "mfp", "sample_data": "smp"},  # Magnetic Fields Packer
+    {"pattern_data": "mus", "sample_data": "smp"},  # UFO
+    {"pattern_data": "npp", "sample_data": "smp"},  # Nick Pelling Packer
+    {"pattern_data": "osp", "sample_data": "smp"},  # Synth Pack
+    {"pattern_data": "pap", "sample_data": "smp"},  # Pierre Adane
+    {"pattern_data": "pat", "sample_data": "smp"},  # Paul Tonge
+    {"pattern_data": "qpa", "sample_data": "smp"},  # Quartet
+    {"pattern_data": "qts", "sample_data": "smp"},  # Quartet ST
     {"pattern_data": "rjp", "sample_data": "smp"},  # Richard Joseph Player
+    {"pattern_data": "sdc", "sample_data": "smp"},  # Jochen Hippel ST
+    {"pattern_data": "sdr", "sample_data": "smp"},  # Synth Dream
     {"pattern_data": "sjs", "sample_data": "smp"},  # SoundPlayer
     {"pattern_data": "sng", "sample_data": "ins"},  # Richard Joseph Player / etc.
+    {"pattern_data": "soc", "sample_data": "smp"},  # Jochen Hippel COSO
+    {"pattern_data": "tfmx1.5", "sample_data": "smpl"},  # TFMX 1.5
+    {"pattern_data": "tfmx7v", "sample_data": "smpl"},  # TFMX 7V
+    {"pattern_data": "tfmxpro", "sample_data": "smpl"},  # TFMX Pro
     {"pattern_data": "th", "sample_data": "smp"},  # Thomas Hermann
     {"pattern_data": "tpu", "sample_data": "smp"},  # Dirk Bialluch
-    {"pattern_data": "uds", "sample_data": "smp"},  # Unique Development Sweden
+    {"pattern_data": "uds", "sample_data": "smp"},  # Blade Packer / Unique Development Sweden
+    {"pattern_data": "ufo", "sample_data": "smp"},  # UFO
 ]
+_DUAL_FILE_SAMPLE_EXTENSIONS: Final[frozenset[str]] = frozenset(
+    entry["sample_data"] for entry in DUAL_FILE_MODULES
+)
+_EAGLEPLAYER_PREFIXES_RE: Final = re.compile(r"\bprefixes=([^\s]+)")
+_SAFE_ACCEPT_EXTENSION_RE: Final = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+
+# Acronym and special-case overrides for UADE EaglePlayer IDs in eagleplayer.conf.
+PLAYER_DISPLAY_NAMES: Final[dict[str, str]] = {
+    "ADPCM_mono": "ADPCM Mono",
+    "AM-Composer": "A.M. Composer",
+    "AMOS": "AMOS Music Bank",
+    "AbyssHighestExperience": "Abyss' Highest eXperience (AHX)",
+    "ArtOfNoise-4V": "Art of Noise 4V",
+    "ArtOfNoise-8V": "Art of Noise 8V",
+    "DIGI-Booster": "DIGI Booster",
+    "EMS": "Editeur Musical Sequentiel (EMS)",
+    "EMS-6": "Editeur Musical Sequentiel v6 (EMS-6)",
+    "GMC": "Game Music Creator",
+    "JochenHippel-7V": "Jochen Hippel 7V",
+    "JochenHippel-CoSo_UADE": "Jochen Hippel COSO",
+    "MED": "MED / OctaMED",
+    "MusicMaker-4V": "MusicMaker 4V",
+    "MusicMaker-8V": "MusicMaker 8V",
+    "Octa-MED": "OctaMED",
+    "Octa-MED-SS": "OctaMED SoundStudio",
+    "Octa-MED-Ss": "OctaMED SoundStudio",
+    "PTK-Prowiz": "Protracker / ProWizard",
+    "SCUMM": "SCUMM",
+    "SUN-Tronic": "SunTronic",
+    "Sierra-AGI": "Sierra AGI",
+    "Sound-FX": "SoundFX",
+    "SpeedyA1System": "Speedy A1 System",
+    "TFMX": "TFMX",
+    "TFMX-1.5-TFHD": "TFMX 1.5 (TFHD)",
+    "TFMX-7V": "TFMX 7V",
+    "TFMX-7V-TFHD": "TFMX 7V (TFHD)",
+    "TFMX-Pro": "TFMX Pro",
+    "TFMX-Pro-TFHD": "TFMX Pro (TFHD)",
+    "TFMX-ST": "TFMX ST",
+    "YM-2149": "YM-2149",
+    "custom": "Custom Amiga Module",
+    "onEscapee": "onEscapee",
+}
+
+# Verified human-friendly names for ProWizard packer prefixes grouped under PTK-Prowiz
+# (verified against Deli-Wizard 2.20 inside /usr/local/share/uade/players/PTK-Prowiz).
+PROWIZ_PACKER_DISPLAY_NAMES: Final[dict[str, str]] = {
+    "!pm!": "Power Music",
+    "40a": "The Player 4.0A",
+    "40b": "The Player 4.0B",
+    "41a": "The Player 4.1A",
+    "50a": "The Player 5.0A",
+    "60a": "The Player 6.0A",
+    "61a": "The Player 6.1A",
+    "ac1": "AC1D-DC1A Packer",
+    "ac1d": "AC1D-DC1A Packer",
+    "chan": "Channel Players",
+    "cp": "Channel Players",
+    "crb": "HeatSeeker mc1.0",
+    "di": "Digital Illusions",
+    "eu": "Eureka Packer",
+    "fc-m": "FC-M Packer",
+    "fcm": "FC-M Packer",
+    "fuz": "Fuzzac Packer",
+    "fuzz": "Fuzzac Packer",
+    "hmc": "HeatSeeker mc1.0",
+    "hrt": "Hornet Packer",
+    "hrt!": "Hornet Packer",
+    "ice": "Ice Tracker",
+    "it1": "Ice Tracker",
+    "kef": "Kefrens Sound Machine",
+    "kef7": "Kefrens Sound Machine",
+    "krs": "KRIS Tracker",
+    "ksm": "Kefrens Sound Machine",
+    "lax": "Laxity Tracker",
+    "mexxmp": "Mexx MP",
+    "mpro": "Module Protector",
+    "noisepacker2": "NoisePacker 2.x",
+    "noisepacker3": "NoisePacker 3.x",
+    "np": "NoisePacker",
+    "np1": "NoisePacker 1.x",
+    "np2": "NoisePacker 2.x",
+    "np3": "NoisePacker 3.x",
+    "nr": "NoiseRunner",
+    "nru": "NoiseRunner",
+    "ntpk": "NoiseTracker Pak",
+    "p10": "Promizer 1.0c",
+    "p21": "ProPacker 2.1",
+    "p30": "ProPacker 3.0",
+    "p40a": "The Player 4.0A",
+    "p40b": "The Player 4.0B",
+    "p41a": "The Player 4.1A",
+    "p4x": "The Player 4.x",
+    "p50a": "The Player 5.0A",
+    "p5a": "The Player 5.x",
+    "p5x": "The Player 5.x",
+    "p60": "The Player 6.0A",
+    "p60a": "The Player 6.0A",
+    "p61": "The Player 6.1A",
+    "p61a": "The Player 6.1A",
+    "p6x": "The Player 6.x",
+    "pha": "Pha Packer",
+    "pm": "Power Music",
+    "pm0": "Promizer 0.1",
+    "pm01": "Promizer 0.1",
+    "pm1": "Promizer 1.x",
+    "pm10c": "Promizer 1.0c",
+    "pm18a": "Promizer 1.8a",
+    "pm2": "Promizer 2.0",
+    "pm20": "Promizer 2.0",
+    "pm4": "Promizer 4.0",
+    "pm40": "Promizer 4.0",
+    "pmz": "Promizer",
+    "polk": "Polka Packer",
+    "pp10": "ProPacker 1.0",
+    "pp20": "ProPacker 2.0",
+    "pp21": "ProPacker 2.1",
+    "pp30": "ProPacker 3.0",
+    "ppk": "ProPacker",
+    "pr1": "Promizer 1.x",
+    "pr2": "Promizer 2.0",
+    "prom": "Promizer",
+    "pru": "ProRunner",
+    "pru1": "ProRunner 1.0",
+    "pru2": "ProRunner 2.0",
+    "prun": "ProRunner 1.0",
+    "prun1": "ProRunner 1.0",
+    "prun2": "ProRunner 2.0",
+    "pwr": "Power Music",
+    "pyg": "Pygmy Packer",
+    "pygm": "Pygmy Packer",
+    "pygmy": "Pygmy Packer",
+    "skt": "SKYT Packer",
+    "skyt": "SKYT Packer",
+    "snt": "ProRunner 1.0",
+    "snt!": "ProRunner 2.0",
+    "st2": "SoundTracker 2.6",
+    "st26": "SoundTracker 2.6",
+    "st30": "StarTrekker",
+    "star": "StarTrekker",
+    "stpk": "StarTrekker Packer",
+    "tp": "Tracker Packer",
+    "tp1": "Tracker Packer 1",
+    "tp2": "Tracker Packer 2",
+    "tp3": "Tracker Packer 3",
+    "un2": "Unic Tracker 2",
+    "unic": "Unic Tracker",
+    "unic2": "Unic Tracker 2",
+    "wn": "Wanton Packer",
+    "xan": "Xann Player",
+    "xann": "Xann Player",
+    "zen": "Zen Packer",
+}
+
+
+def _humanize_player_name(player_name: str) -> str:
+    """Convert a UADE EaglePlayer ID into a readable display name."""
+    if player_name in PLAYER_DISPLAY_NAMES:
+        return PLAYER_DISPLAY_NAMES[player_name]
+    cleaned = player_name.removesuffix("_UADE").replace("_", " ")
+    cleaned = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", cleaned)
+    cleaned = re.sub(r"(?<=[A-Za-z])(?=\d)", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _load_eagleplayer_formats(
+    conf_path: Path = UADE_EAGLEPLAYER_CONF,
+) -> tuple[frozenset[str], dict[str, str], frozenset[str]]:
+    """Load playable module prefixes, display names, and PTK-Prowiz packer prefixes."""
+    prefixes: set[str] = set()
+    display_names: dict[str, str] = {}
+    packed_protracker_prefixes: set[str] = set()
+    try:
+        lines = conf_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        logger.warning("Could not read UADE eagleplayer.conf at %s", conf_path)
+        return frozenset(), {}, frozenset()
+
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        player_name = line.split()[0]
+        match = _EAGLEPLAYER_PREFIXES_RE.search(line)
+        if match is None:
+            continue
+        default_display = _humanize_player_name(player_name)
+        is_prowiz_packer_line = player_name == "PTK-Prowiz" and "epopt=type:" not in line
+        for token in match.group(1).split(","):
+            prefix = token.strip().lower()
+            if not prefix or prefix in _DUAL_FILE_SAMPLE_EXTENSIONS:
+                continue
+            prefixes.add(prefix)
+            if is_prowiz_packer_line:
+                packed_protracker_prefixes.add(prefix)
+            if prefix not in display_names:
+                fallback = (
+                    "Protracker / ProWizard (Other)" if is_prowiz_packer_line else default_display
+                )
+                display_names[prefix] = PROWIZ_PACKER_DISPLAY_NAMES.get(prefix, fallback)
+
+    return (
+        frozenset(prefixes),
+        dict(sorted(display_names.items())),
+        frozenset(packed_protracker_prefixes),
+    )
+
+
+# Single source of truth for UADE module prefixes/postfixes loaded from eagleplayer.conf.
+(
+    MODULE_FILE_EXTENSIONS,
+    MODULE_FORMAT_DISPLAY_NAMES,
+    PACKED_PROTRACKER_PREFIXES,
+) = _load_eagleplayer_formats()
+
+
+def _build_supported_format_groups(
+    display_names: dict[str, str],
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Group prefixes into standard EaglePlayer formats vs Packed Protracker (PTK-Prowiz)."""
+    eagleplayer: dict[str, list[str]] = {}
+    packed_protracker: dict[str, list[str]] = {}
+    for prefix, display_name in display_names.items():
+        target = packed_protracker if prefix in PACKED_PROTRACKER_PREFIXES else eagleplayer
+        target.setdefault(display_name, []).append(prefix)
+    return (
+        {name: sorted(prefixes) for name, prefixes in sorted(eagleplayer.items())},
+        {name: sorted(prefixes) for name, prefixes in sorted(packed_protracker.items())},
+    )
+
+
+EAGLEPLAYER_FORMAT_GROUPS, PACKED_PROTRACKER_FORMAT_GROUPS = _build_supported_format_groups(
+    MODULE_FORMAT_DISPLAY_NAMES
+)
+SUPPORTED_FORMAT_COUNT: Final = len(EAGLEPLAYER_FORMAT_GROUPS) + len(
+    PACKED_PROTRACKER_FORMAT_GROUPS
+)
+
+
+def _render_supported_formats_text() -> str:
+    """Render a grouped plain-text directory of supported UADE formats and prefixes/postfixes."""
+    header = (
+        "UADE Web Player | Supported Amiga Music Formats "
+        f"({SUPPORTED_FORMAT_COUNT} formats, "
+        f"{len(MODULE_FORMAT_DISPLAY_NAMES)} prefixes/postfixes)"
+    )
+    lines = [
+        header,
+        "JSON: /supported-formats?format=json",
+        "",
+        f"== EaglePlayer Formats ({len(EAGLEPLAYER_FORMAT_GROUPS)}) ==",
+    ]
+    for format_name, prefixes in EAGLEPLAYER_FORMAT_GROUPS.items():
+        lines.append(f"{format_name}: {', '.join(prefixes)}")
+
+    lines.extend(
+        [
+            "",
+            f"== Packed Protracker / PTK-Prowiz ({len(PACKED_PROTRACKER_FORMAT_GROUPS)}) ==",
+        ]
+    )
+    for format_name, prefixes in PACKED_PROTRACKER_FORMAT_GROUPS.items():
+        lines.append(f"{format_name}: {', '.join(prefixes)}")
+
+    lines.extend(
+        [
+            "",
+            f"== Dual-File Formats (Pattern + Sample) ({len(DUAL_FILE_MODULES)}) ==",
+        ]
+    )
+    lines.extend(f"{entry['pattern_data']} + {entry['sample_data']}" for entry in DUAL_FILE_MODULES)
+
+    lines.extend(
+        [
+            "",
+            "== Archives (2) ==",
+            ".lha, .zip",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+SUPPORTED_FORMATS_TEXT: Final[str] = _render_supported_formats_text()
 
 # Combined set of extensions and prefixes for finding playable music modules within archives.
 # This excludes archive formats (lha, zip) and explicitly excludes sample data extensions
 # (smpl, smp, ins) to avoid incorrectly identifying them as primary music modules.
-PLAYABLE_MODULE_EXTENSIONS: Final = MODULE_FILE_EXTENSIONS | {
+PLAYABLE_MODULE_EXTENSIONS: Final[frozenset[str]] = MODULE_FILE_EXTENSIONS | frozenset(
     entry["pattern_data"] for entry in DUAL_FILE_MODULES
-}
+)
+_DOTTED_PLAYABLE_MODULE_EXTENSIONS: Final[frozenset[str]] = frozenset(
+    ext for ext in PLAYABLE_MODULE_EXTENSIONS if "." in ext
+)
 _DUAL_FILE_SUFFIXES: Final[frozenset[str]] = frozenset(
     suffix
     for entry in DUAL_FILE_MODULES
@@ -1542,6 +1702,7 @@ def should_skip_request_cleanup(path):
         "/robots.txt",
         "/sitemap.xml",
         "/supported-extensions",
+        "/supported-formats",
     } or path.startswith(("/static/", "/play/", "/download/", "/test/"))
 
 
@@ -2078,9 +2239,15 @@ def _normalise_archive_member(name):
 def _archive_member_is_playable(name):
     """Return whether an archive member name can identify a primary module."""
     basename = posixpath.basename(name)
+    lower_basename = basename.lower()
     ext = Path(basename).suffix.lower()[1:].strip()
-    prefix = basename.lower().split(".")[0].strip()
-    return ext in PLAYABLE_MODULE_EXTENSIONS or prefix in PLAYABLE_MODULE_EXTENSIONS
+    prefix = lower_basename.split(".")[0].strip()
+    if ext in PLAYABLE_MODULE_EXTENSIONS or prefix in PLAYABLE_MODULE_EXTENSIONS:
+        return True
+    return any(
+        lower_basename.startswith(f"{token}.") or lower_basename.endswith(f".{token}")
+        for token in _DOTTED_PLAYABLE_MODULE_EXTENSIONS
+    )
 
 
 def _select_archive_members(member_names):
@@ -3155,6 +3322,7 @@ def process_audio_conversion(
     input_path,
     *,
     sample_file_and_alias=None,
+    preserve_primary_on_failure=False,
     _retried_missing_input=False,
 ):
     """
@@ -3209,6 +3377,7 @@ def process_audio_conversion(
         metadata, cache_hash, cached_metadata = detect_cached_module_metadata(
             input_resolved,
             sample_file_and_alias=sample_file_and_alias,
+            preserve_on_failure=preserve_primary_on_failure,
         )
         if not metadata.success:
             return _conversion_failure(
@@ -3355,6 +3524,7 @@ def process_audio_conversion(
             return process_audio_conversion(
                 input_path,
                 sample_file_and_alias=sample_file_and_alias,
+                preserve_primary_on_failure=preserve_primary_on_failure,
                 _retried_missing_input=True,
             )
         logger.error(f"File not found for processing: {input_path}")
@@ -3405,6 +3575,7 @@ def _cached_client_config_data(
         {
             "queueDropFileLimit": queue_drop_file_limit if rate_limit_is_enabled else None,
             "rateLimitingEnabled": rate_limit_is_enabled,
+            "dualFileModules": DUAL_FILE_MODULES,
         },
         separators=(",", ":"),
     )
@@ -3570,6 +3741,7 @@ PowerShell: add $ before base and module. Use curl.exe if curl is an alias.
 
 API examples (either shell)
   curl "$base/examples"
+  curl "$base/supported-formats"
   echo "$module" | curl --json "@-" "$base/probe-url"
   echo "$module" | curl --json "@-" "$base/convert-url"
   curl --form "file=@my-song.mod" "$base/upload"
@@ -3606,9 +3778,41 @@ def sitemap_xml():
 @app.route("/supported-extensions")
 @limiter.exempt
 def get_supported_extensions():
-    """Return a list of supported file extensions"""
-    extensions = [*sorted(PLAYABLE_MODULE_EXTENSIONS), "lha", "zip"]
+    """Return a list of supported file extensions."""
+    safe_extensions = [
+        ext
+        for ext in sorted(PLAYABLE_MODULE_EXTENSIONS)
+        if _SAFE_ACCEPT_EXTENSION_RE.fullmatch(ext)
+    ]
+    extensions = [*safe_extensions, "lha", "zip"]
     return json_response([f".{ext}" for ext in extensions])
+
+
+@app.route("/supported-formats")
+@limiter.exempt
+def get_supported_formats():
+    """Return supported UADE formats as readable text (or JSON when requested)."""
+    wants_json = (
+        request.args.get("format") == "json" or request.accept_mimetypes.best == "application/json"
+    )
+    if wants_json:
+        response = json_response(
+            {
+                "count": len(MODULE_FORMAT_DISPLAY_NAMES),
+                "format_count": SUPPORTED_FORMAT_COUNT,
+                "formats": MODULE_FORMAT_DISPLAY_NAMES,
+                "groups": {
+                    "eagleplayer": EAGLEPLAYER_FORMAT_GROUPS,
+                    "packed_protracker": PACKED_PROTRACKER_FORMAT_GROUPS,
+                    "dual_file": DUAL_FILE_MODULES,
+                    "archives": ["lha", "zip"],
+                },
+            }
+        )
+    else:
+        response = Response(SUPPORTED_FORMATS_TEXT, mimetype="text/plain")
+    response.headers["Vary"] = "Accept"
+    return response
 
 
 @app.route("/client-config.js")
@@ -4090,6 +4294,7 @@ def process_module_and_respond(
     *,
     url_cached=False,
     sample_file_and_alias=None,
+    preserve_primary_on_failure=False,
     unsupported_content_policy: UnsupportedContentPolicy = UnsupportedContentPolicy.SERVER_ERROR,
 ):
     """
@@ -4150,6 +4355,7 @@ def process_module_and_respond(
         conversion_result = process_audio_conversion(
             module_path,
             sample_file_and_alias=sample_file_and_alias,
+            preserve_primary_on_failure=preserve_primary_on_failure,
         )
 
         if not conversion_result.success:
@@ -4177,12 +4383,15 @@ def process_module_and_respond(
         cleanup_prepared_module_source(prepared_source)
 
 
-def detect_cached_module_metadata(input_path, sample_file_and_alias=None):
+def detect_cached_module_metadata(
+    input_path, sample_file_and_alias=None, *, preserve_on_failure=False
+):
     """
     Load cached metadata or detect it from the module without converting audio.
 
     On detection failure, truncate the module (and sample files, if any) to cache the
-    invalid state, matching the existing convert-url/upload behavior.
+    invalid state, unless `preserve_on_failure` is True (e.g. when a guessed companion
+    sample file was unavailable and the primary file itself may still be valid).
     """
     cache_hash = get_file_hash(input_path)
     cached_metadata = load_metadata_cache(cache_hash)
@@ -4207,6 +4416,12 @@ def detect_cached_module_metadata(input_path, sample_file_and_alias=None):
         unique_metadata_lock.unlink(missing_ok=True)
 
     if not metadata.success:
+        if preserve_on_failure:
+            logger.info(
+                f"Could not detect metadata for {input_path} without companion sample; "
+                "preserving cached primary file."
+            )
+            return metadata, cache_hash, None
         lock_glob = MODULES_DIR.glob(f"{cache_hash}.metadatalock.*")
         if not any(lock_glob):
             logger.info(
@@ -4271,6 +4486,7 @@ class ResolvedModuleSource:
     filename: str
     sample_file_and_alias: SampleFileAndAlias | None = None
     url_cached: bool = False
+    preserve_primary_on_failure: bool = False
 
 
 def invalid_module_response(
@@ -4447,6 +4663,7 @@ def process_module_probe_response(
     *,
     url_cached=False,
     sample_file_and_alias=None,
+    preserve_primary_on_failure=False,
     unsupported_content_policy: UnsupportedContentPolicy = UnsupportedContentPolicy.SERVER_ERROR,
 ):
     """Shared logic for archive handling and metadata-only probe responses."""
@@ -4490,7 +4707,9 @@ def process_module_probe_response(
         filename = prepared_source.filename
 
         metadata, inner_cache_hash, _ = detect_cached_module_metadata(
-            module_path, sample_file_and_alias=sample_file_and_alias
+            module_path,
+            sample_file_and_alias=sample_file_and_alias,
+            preserve_on_failure=preserve_primary_on_failure,
         )
 
         if not metadata.success:
@@ -4523,6 +4742,7 @@ def convert_resolved_module_source(
         source.filename,
         url_cached=source.url_cached,
         sample_file_and_alias=source.sample_file_and_alias,
+        preserve_primary_on_failure=source.preserve_primary_on_failure,
         unsupported_content_policy=unsupported_content_policy,
     )
 
@@ -4538,6 +4758,7 @@ def probe_resolved_module_source(
         source.filename,
         url_cached=source.url_cached,
         sample_file_and_alias=source.sample_file_and_alias,
+        preserve_primary_on_failure=source.preserve_primary_on_failure,
         unsupported_content_policy=unsupported_content_policy,
     )
 
@@ -4877,25 +5098,66 @@ def get_dual_file_module_filenames(filename):
     suffix = ""
     sample_suffix = ""
     sample_filename = None
+    lower_filename = filename.lower()
     # Prefix-based match using DUAL_FILE_MODULES
     for entry in DUAL_FILE_MODULES:
         pat = entry["pattern_data"]
         samp = entry["sample_data"]
-        if filename.startswith(f"{pat}."):
-            sample_filename = f"{samp}." + filename[len(f"{pat}.") :]
+        prefix_marker = f"{pat}."
+        if lower_filename.startswith(prefix_marker):
+            sample_filename = f"{samp}." + filename[len(prefix_marker) :]
             break
     if not sample_filename:
         for entry in DUAL_FILE_MODULES:
             pat = entry["pattern_data"]
             samp = entry["sample_data"]
+            suffix_marker = f".{pat}"
             # Suffix-based match
-            if filename.lower().endswith(f".{pat}"):
-                filename = filename.removesuffix(f".{pat}")
+            if lower_filename.endswith(suffix_marker):
+                filename = filename[: -len(suffix_marker)]
                 sample_filename = filename
-                suffix = f".{pat}"
+                suffix = suffix_marker
                 sample_suffix = f".{samp}"
                 break
     return filename, suffix, sample_filename, sample_suffix
+
+
+def guess_dual_file_sample_url(url: str) -> str | None:
+    """Guess a companion sample file URL for a dual-file module URL when none was provided."""
+    parsed = urllib.parse.urlsplit(url)
+    parent, sep, segment = parsed.path.rpartition("/")
+    if not segment:
+        return None
+
+    decoded_segment = urllib.parse.unquote(segment)
+    lower_segment = decoded_segment.lower()
+    guessed_segment = None
+
+    for entry in DUAL_FILE_MODULES:
+        pat = entry["pattern_data"]
+        samp = entry["sample_data"]
+        prefix_marker = f"{pat}."
+        if lower_segment.startswith(prefix_marker):
+            guessed_segment = f"{samp}.{decoded_segment[len(prefix_marker) :]}"
+            break
+
+    if guessed_segment is None:
+        for entry in DUAL_FILE_MODULES:
+            pat = entry["pattern_data"]
+            samp = entry["sample_data"]
+            suffix_marker = f".{pat}"
+            if lower_segment.endswith(suffix_marker):
+                guessed_segment = f"{decoded_segment[: -len(suffix_marker)]}.{samp}"
+                break
+
+    if guessed_segment is None:
+        return None
+
+    encoded_parent = urllib.parse.quote(parent, safe="/%:@!$&'()*+,;=-._~")
+    encoded_segment = urllib.parse.quote(guessed_segment, safe=":@!$&'()*+,;=-._~")
+    return urllib.parse.urlunsplit(
+        (parsed.scheme, parsed.netloc, f"{encoded_parent}{sep}{encoded_segment}", parsed.query, "")
+    )
 
 
 def download_module(
@@ -4905,6 +5167,7 @@ def download_module(
     cache_label,
     external_label,
     wait_seconds=DOWNLOAD_LOCK_WAIT_SECONDS,
+    cache_failed_download=True,
 ):
     """Materialize a downloaded file and report cache-hit state.
 
@@ -4931,11 +5194,17 @@ def download_module(
             download_started_at = time.perf_counter()
             temp_path = cached_path.with_suffix(f"{cached_path.suffix}.tmp")
             success, error_response = download_and_limit_size(
-                url, temp_path, f"External {external_label}"
+                url,
+                temp_path,
+                f"External {external_label}",
+                failed_role=external_label,
             )
             if temp_path.exists():
-                Path.replace(temp_path, cached_path)
-                logger.info(f"Moved partial/complete download to: {cached_path}")
+                if success or cache_failed_download:
+                    Path.replace(temp_path, cached_path)
+                    logger.info(f"Moved partial/complete download to: {cached_path}")
+                else:
+                    temp_path.unlink(missing_ok=True)
             _log_duration(
                 f"Remote {external_label} download",
                 download_started_at,
@@ -5003,6 +5272,7 @@ def ensure_sample_alias(sample_path, sample_alias_path):
 def prepare_remote_module_source(url, sample_url=None):
     """Validate, download, and resolve a remote module source for probe/convert routes."""
     remote_prepare_started_at = time.perf_counter()
+    raw_url = url
     try:
         # Validate raw syntax on both URLs before resolving DNS for either.
         _validate_raw_remote_url(url, context="prepare_remote_module_source (module URL)")
@@ -5040,6 +5310,29 @@ def prepare_remote_module_source(url, sample_url=None):
     sample_file_and_alias = None
     sample_path = None
     sample_alias_path = None
+    sample_url_is_guessed = False
+    preserve_primary_on_failure = False
+    if not sample_url:
+        guessed_sample_url = guess_dual_file_sample_url(raw_url)
+        if guessed_sample_url and guessed_sample_url != raw_url:
+            try:
+                _validate_raw_remote_url(
+                    guessed_sample_url,
+                    context="prepare_remote_module_source (guessed sample URL)",
+                )
+                sample_url = ensure_safe_remote_url(
+                    guessed_sample_url, context="guessed sample URL before cache lookup"
+                )
+                sample_url_is_guessed = True
+                logger.info(
+                    "Guessed companion sample URL for %s: %s",
+                    sanitized_url(url),
+                    sanitized_url(sample_url),
+                )
+            except ValueError:
+                sample_url = None
+                preserve_primary_on_failure = True
+
     if sample_url and sample_url != url:
         if not sample_filename:
             sample_filename = extract_filename_from_url(sample_url)
@@ -5059,18 +5352,29 @@ def prepare_remote_module_source(url, sample_url=None):
             sample_path,
             cache_label="sample file",
             external_label="sample",
+            cache_failed_download=not sample_url_is_guessed,
         )
         if error_response:
-            return None, error_response
-
-        ensure_sample_alias(sample_path, sample_alias_path)
-        if sample_cache_hit:
-            logger.info(
-                f"Cache hit for sample file: {sanitized_url(sample_url)}, "
-                f"using cached file {sample_path}, linking to {sample_alias_path}"
-            )
+            if sample_url_is_guessed and error_response.status_code != HTTP_CONFLICT:
+                logger.info(
+                    "Guessed sample file unavailable for %s; continuing with module only",
+                    sanitized_url(url),
+                )
+                sample_file_and_alias = None
+                sample_path = None
+                sample_alias_path = None
+                preserve_primary_on_failure = True
+            else:
+                return None, error_response
         else:
-            logger.info(f"Cached sample file: {sample_path}, linking to {sample_alias_path}")
+            ensure_sample_alias(sample_path, sample_alias_path)
+            if sample_cache_hit:
+                logger.info(
+                    f"Cache hit for sample file: {sanitized_url(sample_url)}, "
+                    f"using cached file {sample_path}, linking to {sample_alias_path}"
+                )
+            else:
+                logger.info(f"Cached sample file: {sample_path}, linking to {sample_alias_path}")
 
     _log_duration(
         "Remote module source preparation",
@@ -5086,6 +5390,7 @@ def prepare_remote_module_source(url, sample_url=None):
             filename=filename,
             sample_file_and_alias=sample_file_and_alias,
             url_cached=url_cache_hit,
+            preserve_primary_on_failure=preserve_primary_on_failure,
         ),
         None,
     )
@@ -5247,7 +5552,7 @@ def normalized_remote_cache_url(url):
     )
 
 
-def download_and_limit_size(url, temp_file_path, error_context=""):
+def download_and_limit_size(url, temp_file_path, error_context="", *, failed_role=None):
     """
     Downloads a file from a given URL in chunks, enforcing the maximum allowed download size
     (MAX_DOWNLOAD_SIZE).
@@ -5266,6 +5571,8 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
         temp_file_path (Path): The path to save the downloaded file temporarily.
         error_context (str): Additional context for error messages (e.g., 'External sample',
                              'LHA archive').
+        failed_role (str | None): Optional role label ('module' or 'sample') included in error
+                                  payloads alongside the sanitized failed filename.
 
     Returns:
         tuple: (True, None) on success, or (False, json_response) on failure.
@@ -5274,6 +5581,14 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
 
     downloaded_size = 0
     max_size = app.config["MAX_DOWNLOAD_SIZE"]
+    failed_file = _safe_client_filename(extract_filename_from_url(url))
+
+    def _download_error(message: str, status_code: int):
+        payload: dict[str, object] = {"error": message}
+        if failed_role:
+            payload["failed_role"] = failed_role
+            payload["failed_file"] = failed_file
+        return False, json_response(payload, status_code)
 
     try:
         # Preserve the download URL's existing decoding before the stream validates it.
@@ -5298,11 +5613,9 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
                         )
                         # Create zero-byte file to cache that this URL is oversized
                         temp_file_path.touch()
-                        return False, json_response(
-                            {
-                                "error": f"{error_context} file size exceeds the maximum "
-                                f"allowed limit of {max_size / (1024 * 1024):.0f}MB"
-                            },
+                        return _download_error(
+                            f"{error_context} file size exceeds the maximum "
+                            f"allowed limit of {max_size / (1024 * 1024):.0f}MB",
                             413,
                         )
                 except ValueError:
@@ -5323,11 +5636,9 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
                                 f"External download exceeded limit during download "
                                 f"({error_context}): {sanitized_url(final_url)}"
                             )
-                            return False, json_response(
-                                {
-                                    "error": f"{error_context} file size exceeds the maximum "
-                                    f"allowed limit of {max_size / (1024 * 1024):.0f}MB"
-                                },
+                            return _download_error(
+                                f"{error_context} file size exceeds the maximum "
+                                f"allowed limit of {max_size / (1024 * 1024):.0f}MB",
                                 413,
                             )
             except Exception:
@@ -5348,8 +5659,8 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
                 f"Remote fetch rejected for {sanitized_url(url)} ({error_context}) "
                 f"with HTTP {status_code}"
             )
-            return False, json_response(
-                {"error": f"{error_context} URL could not be fetched"},
+            return _download_error(
+                f"{error_context} URL could not be fetched",
                 HTTP_CLIENT_ERROR_MIN,
             )
 
@@ -5364,9 +5675,7 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
             type(exc).__name__,
             (f" body={upstream_body_snippet}" if upstream_body_snippet is not None else ""),
         )
-        return False, json_response(
-            {"error": f"Download failed for {error_context}"}, HTTP_BAD_GATEWAY
-        )
+        return _download_error(f"Download failed for {error_context}", HTTP_BAD_GATEWAY)
     except UnsupportedRemoteContentError as exc:
         logger.warning(
             "Remote fetch rejected unsupported content for %s (%s): %s",
@@ -5376,8 +5685,8 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
         )
         if temp_file_path.exists():
             temp_file_path.unlink(missing_ok=True)
-        return False, json_response(
-            {"error": f"{error_context} URL did not return a downloadable file"},
+        return _download_error(
+            f"{error_context} URL did not return a downloadable file",
             HTTP_CLIENT_ERROR_MIN,
         )
     except ValueError:
@@ -5386,7 +5695,7 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
         )
         if temp_file_path.exists():
             temp_file_path.unlink(missing_ok=True)
-        return False, json_response({"error": "Unsafe or disallowed URL provided"}, 400)
+        return _download_error("Unsafe or disallowed URL provided", 400)
     except requests.RequestException as exc:
         logger.warning(
             "Remote fetch transport failure for %s (%s): %s: %s",
@@ -5398,9 +5707,7 @@ def download_and_limit_size(url, temp_file_path, error_context=""):
         # Clean up partial file
         if temp_file_path.exists():
             temp_file_path.unlink(missing_ok=True)
-        return False, json_response(
-            {"error": f"Download failed for {error_context}"}, HTTP_BAD_GATEWAY
-        )
+        return _download_error(f"Download failed for {error_context}", HTTP_BAD_GATEWAY)
     except Exception:
         logger.exception(
             "Unexpected error during download for %s (%s)",

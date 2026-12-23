@@ -234,7 +234,9 @@
         <a href="https://zakalwe.fi/uade/" target="_blank">UADE</a> - Unix Amiga Delitracker Emulator
       </p>
       <p>
-        Supports 100+ Amiga music formats including Protracker, TFMX, AHX, and more
+        Supports
+        <button type="button" id="supported-formats-btn" class="footer-subtle-trigger">200+ Amiga music formats</button>
+        including Protracker, TFMX, AHX, and more
       </p>
       <p>
         <a href="https://github.com/rib1/uade-docker" target="_blank">GitHub</a>
@@ -255,6 +257,18 @@
       </p>
     </footer>
   </div>
+
+  <dialog id="supported-formats-dialog" class="formats-dialog" aria-labelledby="supported-formats-title">
+    <div class="formats-dialog-header">
+      <h2 id="supported-formats-title">Supported Amiga Music Formats</h2>
+      <button type="button" id="supported-formats-close-btn" class="btn btn-secondary btn-small" aria-label="Close supported formats dialog">Close</button>
+    </div>
+    <p id="supported-formats-summary" class="formats-dialog-summary">Loading supported formats...</p>
+    <div id="supported-formats-body" class="formats-dialog-body" tabindex="0" role="region" aria-label="Supported formats list"></div>
+    <div class="formats-dialog-footer">
+      <a href="/supported-formats" target="_blank" rel="noopener noreferrer">Open plain-text list</a>
+    </div>
+  </dialog>
 
 </body>
 

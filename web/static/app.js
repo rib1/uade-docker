@@ -22,6 +22,9 @@ const QUEUE_DROP_FILE_LIMIT = window.__UADE_CONFIG__
   ? window.__UADE_CONFIG__.queueDropFileLimit
   : 20;
 const QUEUE_DROP_LIMIT_ENABLED = Number.isFinite(QUEUE_DROP_FILE_LIMIT) && QUEUE_DROP_FILE_LIMIT > 0;
+const DUAL_FILE_MODULES = Array.isArray(window.__UADE_CONFIG__?.dualFileModules)
+  ? window.__UADE_CONFIG__.dualFileModules
+  : [];
 const ADDED_TO_QUEUE_STATUS = (name) => `✓ Added ${name} to queue`;
 const FILE_READ_TIMEOUT_MS = 5000;
 
@@ -32,6 +35,7 @@ const urlInput = document.getElementById("url-input");
 const urlSubmit = document.getElementById("url-submit");
 const playlistAddUrlBtn = document.getElementById("playlist-add-url-btn");
 const sampleUrlInput = document.getElementById("sample-url-input");
+const sampleUrlDetails = document.querySelector(".sample-url-details");
 const uploadLabel = document.getElementById("upload-btn"); // The label acts as the button
 const audioPlayer = document.getElementById("audio-player");
 const playerSection = document.getElementById("player-section");
@@ -175,6 +179,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setupCastButton();
   setupExampleButtons();
   formatVersionBuildTime();
+  setupSupportedFormatsModal();
   initializeFileInputAccept();
   createAutoplayOverlay();
 
@@ -801,7 +806,8 @@ async function performConversion(
       });
       return; // on success, the function ends here.
     }
-    showStatus(`✗ Error: ${data.error}`, "error");
+    showStatus(`✗ ${formatApiErrorMessage(data, "Conversion failed")}`, "error");
+    revealFailedSampleInput(data);
   } catch (error) {
     showStatus(`✗ Conversion failed: ${error.message}`, "error");
   }
@@ -836,8 +842,9 @@ async function performProbeRequest(
 
     if (!response.ok) {
       if (showErrorStatus) {
-        showStatus(`✗ Error: ${data.error || "Probe failed"}`, "error");
+        showStatus(`✗ ${formatApiErrorMessage(data, "Probe failed")}`, "error");
       }
+      revealFailedSampleInput(data);
       return null;
     }
 
@@ -892,9 +899,106 @@ async function performFileProbe(file, button, options = {}) {
 }
 
 // URL Form
+function formatApiErrorMessage(data, fallback) {
+  const baseMessage = data?.error || fallback;
+  if (data?.failed_file) {
+    const roleLabel = data.failed_role === "sample" ? "Sample file" : "Module file";
+    return `${roleLabel} (${data.failed_file}): ${baseMessage}`;
+  }
+  return `Error: ${baseMessage}`;
+}
+
+function revealFailedSampleInput(data) {
+  if (data?.failed_role === "sample" && sampleUrlDetails) {
+    sampleUrlDetails.open = true;
+  }
+}
+
+function guessDualFileSampleUrl(rawUrl) {
+  if (!rawUrl || DUAL_FILE_MODULES.length === 0) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return null;
+  }
+
+  const slashIdx = parsed.pathname.lastIndexOf("/");
+  if (slashIdx === -1) {
+    return null;
+  }
+  const parent = parsed.pathname.slice(0, slashIdx + 1);
+  const rawSegment = parsed.pathname.slice(slashIdx + 1);
+  if (!rawSegment) {
+    return null;
+  }
+
+  let decodedSegment;
+  try {
+    decodedSegment = decodeURIComponent(rawSegment);
+  } catch {
+    decodedSegment = rawSegment;
+  }
+  const lowerSegment = decodedSegment.toLowerCase();
+  let guessedSegment = null;
+
+  for (const entry of DUAL_FILE_MODULES) {
+    const prefixMarker = `${entry.pattern_data}.`;
+    if (lowerSegment.startsWith(prefixMarker)) {
+      guessedSegment = `${entry.sample_data}.${decodedSegment.slice(prefixMarker.length)}`;
+      break;
+    }
+  }
+  if (!guessedSegment) {
+    for (const entry of DUAL_FILE_MODULES) {
+      const suffixMarker = `.${entry.pattern_data}`;
+      if (lowerSegment.endsWith(suffixMarker)) {
+        guessedSegment = `${decodedSegment.slice(0, -suffixMarker.length)}.${entry.sample_data}`;
+        break;
+      }
+    }
+  }
+  if (!guessedSegment) {
+    return null;
+  }
+
+  parsed.pathname = `${parent}${encodeURIComponent(guessedSegment)}`;
+  parsed.hash = "";
+  return parsed.toString();
+}
+
+function syncGuessedSampleUrlField() {
+  const currentSample = sampleUrlInput.value.trim();
+  const canAutoUpdate = !currentSample || sampleUrlInput.dataset.autoGuessed === "true";
+  if (!canAutoUpdate) {
+    return;
+  }
+
+  const guessed = guessDualFileSampleUrl(normalizePastedRemoteUrl(urlInput.value));
+  if (guessed) {
+    sampleUrlInput.value = guessed;
+    sampleUrlInput.dataset.autoGuessed = "true";
+    if (sampleUrlDetails) {
+      sampleUrlDetails.open = true;
+    }
+  } else if (sampleUrlInput.dataset.autoGuessed === "true") {
+    sampleUrlInput.value = "";
+    delete sampleUrlInput.dataset.autoGuessed;
+  }
+}
+
 function setupUrlForm() {
   urlSubmit.addEventListener("click", handleUrlConvert);
   playlistAddUrlBtn.addEventListener("click", handleAddUrlToPlaylist);
+  urlInput.addEventListener("input", syncGuessedSampleUrlField);
+  sampleUrlInput.addEventListener("input", () => {
+    delete sampleUrlInput.dataset.autoGuessed;
+  });
   urlInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.isComposing) {
       handleUrlConvert();
@@ -1582,7 +1686,8 @@ function normalizePastedRemoteUrl(rawValue) {
 
 async function handleUrlConvert() {
   const url = normalizePastedRemoteUrl(urlInput.value);
-  const sampleUrl = normalizePastedRemoteUrl(sampleUrlInput.value);
+  const rawSampleUrl = normalizePastedRemoteUrl(sampleUrlInput.value);
+  const sampleUrl = sampleUrlInput.dataset.autoGuessed === "true" ? "" : rawSampleUrl;
 
   if (!url) {
     showStatus("Please enter a URL", "warning");
@@ -1616,6 +1721,7 @@ async function handleUrlConvert() {
       currentShareableSampleUrl = sampleUrl || null;
       urlInput.value = "";
       sampleUrlInput.value = "";
+      delete sampleUrlInput.dataset.autoGuessed;
       // Show share button after successful URL conversion
       updateShareButton(true);
     }
@@ -1624,7 +1730,8 @@ async function handleUrlConvert() {
 
 async function handleAddUrlToPlaylist() {
   const url = normalizePastedRemoteUrl(urlInput.value);
-  const sampleUrl = normalizePastedRemoteUrl(sampleUrlInput.value);
+  const rawSampleUrl = normalizePastedRemoteUrl(sampleUrlInput.value);
+  const sampleUrl = sampleUrlInput.dataset.autoGuessed === "true" ? "" : rawSampleUrl;
 
   if (!url) {
     showStatus("Please enter a URL", "warning");
@@ -1650,6 +1757,7 @@ async function handleAddUrlToPlaylist() {
   showStatus(ADDED_TO_QUEUE_STATUS(name), "success");
   urlInput.value = "";
   sampleUrlInput.value = "";
+  delete sampleUrlInput.dataset.autoGuessed;
   if (shouldAutoPlay) {
     void playPlaylistTrack(track.id, playlistAddUrlBtn);
   }
@@ -3282,4 +3390,113 @@ function formatVersionBuildTime() {
   const minutes = String(buildTime.getMinutes()).padStart(2, "0");
   const seconds = String(buildTime.getSeconds()).padStart(2, "0");
   buildTimeElement.textContent = `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+}
+
+let cachedSupportedFormats = null;
+
+function createFormatGroupSection(title, items) {
+  const section = document.createElement("section");
+  const heading = document.createElement("h3");
+  heading.className = "formats-group-title";
+  heading.textContent = `${title} (${items.length})`;
+  section.appendChild(heading);
+
+  const list = document.createElement("ul");
+  list.className = "formats-group-list";
+
+  for (const { name, exts } of items) {
+    const li = document.createElement("li");
+    li.className = "formats-group-item";
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "formats-item-name";
+    nameSpan.textContent = name;
+    li.appendChild(nameSpan);
+
+    if (exts) {
+      li.appendChild(document.createTextNode(" "));
+      const extSpan = document.createElement("span");
+      extSpan.className = "formats-item-exts";
+      extSpan.textContent = `(${exts})`;
+      li.appendChild(extSpan);
+    }
+
+    list.appendChild(li);
+  }
+
+  section.appendChild(list);
+  return section;
+}
+
+function renderSupportedFormatsModal(data, summaryEl, bodyEl) {
+  summaryEl.textContent =
+    `${data.format_count} formats (${data.count} prefixes/postfixes) loaded from UADE eagleplayer.conf.`;
+  bodyEl.replaceChildren();
+
+  const groups = data.groups || {};
+  const eagleplayerItems = Object.entries(groups.eagleplayer || {}).map(([name, prefixes]) => ({
+    name,
+    exts: prefixes.join(", "),
+  }));
+  const packedItems = Object.entries(groups.packed_protracker || {}).map(([name, prefixes]) => ({
+    name,
+    exts: prefixes.join(", "),
+  }));
+  const dualItems = (groups.dual_file || []).map((entry) => ({
+    name: `${entry.pattern_data} + ${entry.sample_data}`,
+    exts: "pattern + sample",
+  }));
+  const archiveItems = (groups.archives || []).map((ext) => ({
+    name: `.${ext}`,
+    exts: "archive",
+  }));
+
+  bodyEl.appendChild(createFormatGroupSection("EaglePlayer Formats", eagleplayerItems));
+  bodyEl.appendChild(createFormatGroupSection("Packed Protracker (PTK-Prowiz)", packedItems));
+  bodyEl.appendChild(createFormatGroupSection("Dual-File Formats", dualItems));
+  bodyEl.appendChild(createFormatGroupSection("Archives", archiveItems));
+}
+
+function setupSupportedFormatsModal() {
+  const triggerBtn = document.getElementById("supported-formats-btn");
+  const dialog = document.getElementById("supported-formats-dialog");
+  const closeBtn = document.getElementById("supported-formats-close-btn");
+  const summaryEl = document.getElementById("supported-formats-summary");
+  const bodyEl = document.getElementById("supported-formats-body");
+  if (!triggerBtn || !dialog || !closeBtn || !summaryEl || !bodyEl) {
+    return;
+  }
+
+  triggerBtn.addEventListener("click", async () => {
+    if (!dialog.open && typeof dialog.showModal === "function") {
+      dialog.showModal();
+    }
+    if (cachedSupportedFormats) {
+      renderSupportedFormatsModal(cachedSupportedFormats, summaryEl, bodyEl);
+      return;
+    }
+
+    summaryEl.textContent = "Loading supported formats...";
+    bodyEl.replaceChildren();
+    try {
+      const response = await fetch("/supported-formats?format=json");
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      cachedSupportedFormats = await response.json();
+      renderSupportedFormatsModal(cachedSupportedFormats, summaryEl, bodyEl);
+    } catch {
+      summaryEl.textContent = "Could not load supported formats right now.";
+    }
+  });
+
+  closeBtn.addEventListener("click", () => {
+    dialog.close();
+  });
+
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) {
+      dialog.close();
+    }
+  });
 }

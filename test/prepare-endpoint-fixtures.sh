@@ -93,6 +93,15 @@ download_fixture "${MODULES_DIR}/smpl.apidya_level_1" "https://modland.com/pub/m
 download_fixture "${MODULES_DIR}/cannon_fodder_intro.sng" "https://modland.com/pub/modules/Richard%20Joseph/Richard%20Joseph/cannon%20fodder%20(intro).sng"
 download_fixture "${MODULES_DIR}/cannon_fodder_intro.ins" "https://modland.com/pub/modules/Richard%20Joseph/Richard%20Joseph/cannon%20fodder%20(intro).ins"
 
+# Isolated copies in a directory with spaces to verify cold-cache dual-file auto-guessing
+# with percent-encoded parent paths and filenames.
+AUTO_GUESS_DIR="${MODULES_DIR}/Auto Guess"
+mkdir -p "$AUTO_GUESS_DIR"
+cp "${MODULES_DIR}/cannon_fodder_intro.sng" "${AUTO_GUESS_DIR}/cannon_fodder_intro.sng"
+cp "${MODULES_DIR}/cannon_fodder_intro.ins" "${AUTO_GUESS_DIR}/cannon_fodder_intro.ins"
+cp "${MODULES_DIR}/mdat.turrican_2_level_0-intro" "${AUTO_GUESS_DIR}/mdat.turrican 2 level 0-intro"
+cp "${MODULES_DIR}/smpl.turrican_2_level_0-intro" "${AUTO_GUESS_DIR}/smpl.turrican 2 level 0-intro"
+
 CUSTOM_ARCHIVE_BUILD_DIR="${ARCHIVE_BUILD_DIR}/custom-module"
 CUSTOM_ARCHIVE_PATH="${INVALID_DIR}/archive-custom-multi.lha"
 if [ ! -s "$CUSTOM_ARCHIVE_PATH" ]; then

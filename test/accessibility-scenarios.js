@@ -20,6 +20,15 @@ const URL_SUBMIT_SELECTOR = "#url-submit";
 const PLAYLIST_LAUNCHER_SELECTOR = "#playlist-launcher";
 const PLAYLIST_TOGGLE_BUTTON_SELECTOR = "#playlist-toggle-btn";
 const PLAYLIST_PANEL_SELECTOR = "#playlist-panel";
+const SUPPORTED_FORMATS_BUTTON_SELECTOR = "#supported-formats-btn";
+const SUPPORTED_FORMATS_DIALOG_SELECTOR = "#supported-formats-dialog[open]";
+const SUPPORTED_FORMATS_GROUP_TITLE_SELECTOR = "#supported-formats-body .formats-group-title";
+const SAMPLE_URL_INPUT_SELECTOR = "#sample-url-input";
+const SAMPLE_URL_DETAILS_SELECTOR = ".sample-url-details";
+const DUAL_FILE_TEST_URL =
+  "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/mdat.turrican%202%20level%200-intro";
+const DUAL_FILE_EXPECTED_SAMPLE_URL =
+  "https://modland.com/pub/modules/TFMX/Chris%20Huelsbeck/smpl.turrican%202%20level%200-intro";
 
 const STATUS_EXPECTATIONS = {
   info: {
@@ -267,6 +276,118 @@ const accessibilityScenarios = [
       });
       await expectQueueFilePicker(page, "Enter");
       await expectQueueFilePicker(page, "Space");
+    },
+  },
+  {
+    label: "desktop-supported-formats-modal",
+    url: APP_URL,
+    actions: [
+      `wait for element ${SUPPORTED_FORMATS_BUTTON_SELECTOR} to be visible`,
+      `click element ${SUPPORTED_FORMATS_BUTTON_SELECTOR}`,
+      `wait for element ${SUPPORTED_FORMATS_DIALOG_SELECTOR} to be visible`,
+      `wait for element ${SUPPORTED_FORMATS_GROUP_TITLE_SELECTOR} to be visible`,
+    ],
+    async preflight(page) {
+      await page.waitForSelector(SUPPORTED_FORMATS_BUTTON_SELECTOR, {
+        state: "visible",
+        timeout: DEFAULT_TIMEOUT_MS,
+      });
+      await page.click(SUPPORTED_FORMATS_BUTTON_SELECTOR);
+      await page.waitForSelector(SUPPORTED_FORMATS_DIALOG_SELECTOR, {
+        state: "visible",
+        timeout: DEFAULT_TIMEOUT_MS,
+      });
+      await page.waitForSelector(SUPPORTED_FORMATS_GROUP_TITLE_SELECTOR, {
+        state: "visible",
+        timeout: DEFAULT_TIMEOUT_MS,
+      });
+      const groupCount = await page.locator(SUPPORTED_FORMATS_GROUP_TITLE_SELECTOR).count();
+      if (groupCount !== 4) {
+        throw new Error(`Expected 4 supported format groups in modal, got ${groupCount}.`);
+      }
+      await page.click("#supported-formats-close-btn");
+      await page.waitForSelector(SUPPORTED_FORMATS_DIALOG_SELECTOR, {
+        state: "detached",
+        timeout: DEFAULT_TIMEOUT_MS,
+      });
+    },
+  },
+  {
+    label: "iphone15-supported-formats-modal",
+    url: APP_URL,
+    viewport: IPHONE_15_VIEWPORT,
+    actions: [
+      `wait for element ${SUPPORTED_FORMATS_BUTTON_SELECTOR} to be visible`,
+      `click element ${SUPPORTED_FORMATS_BUTTON_SELECTOR}`,
+      `wait for element ${SUPPORTED_FORMATS_DIALOG_SELECTOR} to be visible`,
+      `wait for element ${SUPPORTED_FORMATS_GROUP_TITLE_SELECTOR} to be visible`,
+    ],
+    async preflight(page) {
+      await page.waitForSelector(SUPPORTED_FORMATS_BUTTON_SELECTOR, {
+        state: "visible",
+        timeout: DEFAULT_TIMEOUT_MS,
+      });
+      await page.click(SUPPORTED_FORMATS_BUTTON_SELECTOR);
+      await page.waitForSelector(SUPPORTED_FORMATS_DIALOG_SELECTOR, {
+        state: "visible",
+        timeout: DEFAULT_TIMEOUT_MS,
+      });
+      await page.waitForSelector(SUPPORTED_FORMATS_GROUP_TITLE_SELECTOR, {
+        state: "visible",
+        timeout: DEFAULT_TIMEOUT_MS,
+      });
+      const metrics = await page.locator(SUPPORTED_FORMATS_DIALOG_SELECTOR).evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        const closeRect = el.querySelector("#supported-formats-close-btn").getBoundingClientRect();
+        return {
+          fitsViewportWidth: rect.right <= window.innerWidth + 1 && rect.left >= -1,
+          fitsViewportHeight: rect.bottom <= window.innerHeight + 1 && rect.top >= -1,
+          closeHeight: closeRect.height,
+        };
+      });
+      if (!metrics.fitsViewportWidth || !metrics.fitsViewportHeight) {
+        throw new Error(`Mobile supported formats modal overflows viewport: ${JSON.stringify(metrics)}`);
+      }
+      if (metrics.closeHeight < 44) {
+        throw new Error(`Mobile modal close button tap target too small: ${metrics.closeHeight}px`);
+      }
+      await page.click("#supported-formats-close-btn");
+      await page.waitForSelector(SUPPORTED_FORMATS_DIALOG_SELECTOR, {
+        state: "detached",
+        timeout: DEFAULT_TIMEOUT_MS,
+      });
+    },
+  },
+  {
+    label: "desktop-dual-file-sample-guess",
+    url: APP_URL,
+    actions: [
+      `wait for element ${URL_INPUT_SELECTOR} to be visible`,
+      `set field ${URL_INPUT_SELECTOR} to ${DUAL_FILE_TEST_URL}`,
+      `wait for element ${SAMPLE_URL_INPUT_SELECTOR} to be visible`,
+    ],
+    async preflight(page) {
+      await page.waitForSelector(URL_INPUT_SELECTOR, {
+        state: "visible",
+        timeout: DEFAULT_TIMEOUT_MS,
+      });
+      await page.fill(URL_INPUT_SELECTOR, DUAL_FILE_TEST_URL);
+      await page.waitForSelector(SAMPLE_URL_INPUT_SELECTOR, {
+        state: "visible",
+        timeout: DEFAULT_TIMEOUT_MS,
+      });
+      const detailsOpen = await page
+        .locator(SAMPLE_URL_DETAILS_SELECTOR)
+        .evaluate((element) => element.open);
+      if (!detailsOpen) {
+        throw new Error("Dual-file URL guess must automatically open .sample-url-details.");
+      }
+      const guessedValue = await page.locator(SAMPLE_URL_INPUT_SELECTOR).inputValue();
+      if (guessedValue !== DUAL_FILE_EXPECTED_SAMPLE_URL) {
+        throw new Error(
+          `Expected guessed sample URL ${DUAL_FILE_EXPECTED_SAMPLE_URL}, got ${guessedValue}.`
+        );
+      }
     },
   },
 ];
