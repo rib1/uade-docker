@@ -170,6 +170,7 @@ def main() -> None:
     seed_case("health", path="/health", expected_status=200)
     seed_case("examples", path="/examples", expected_status=200)
     seed_case("supported-extensions", path="/supported-extensions", expected_status=200)
+    seed_case("supported-formats", path="/supported-formats", expected_status=200)
     seed_case(
         "convert-example-romeo",
         path="/convert-url",

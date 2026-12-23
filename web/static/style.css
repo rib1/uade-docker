@@ -872,6 +872,135 @@ audio::-webkit-media-controls-enclosure {
   text-decoration: none;
 }
 
+.footer-subtle-trigger {
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.footer-subtle-trigger:hover,
+.footer-subtle-trigger:focus-visible {
+  color: var(--primary);
+}
+
+/* Supported Formats Modal */
+.formats-dialog {
+  width: min(760px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: 82dvh;
+  margin: auto;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.formats-dialog::backdrop {
+  background: rgb(0 0 0 / 70%);
+}
+
+.formats-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.formats-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.formats-dialog-header h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.formats-dialog-header button {
+  flex-shrink: 0;
+}
+
+.formats-dialog-summary {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 0.9rem;
+}
+
+.formats-dialog-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-right: 4px;
+}
+
+.formats-group-title {
+  margin: 0 0 8px;
+  color: var(--primary);
+  font-size: 1rem;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 4px;
+}
+
+.formats-group-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  gap: 6px 14px;
+}
+
+.formats-group-item {
+  font-size: 0.85rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.formats-item-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.formats-item-exts {
+  color: var(--text-dim);
+  font-family: "Courier New", monospace;
+  font-size: 0.8rem;
+}
+
+.formats-dialog-footer {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  font-size: 0.85rem;
+  text-align: right;
+}
+
+.formats-dialog-footer a {
+  color: var(--primary);
+}
+
+@media (max-width: 600px) {
+  .formats-dialog {
+    padding: 16px;
+  }
+
+  .formats-dialog-header h2 {
+    font-size: 1.1rem;
+  }
+
+  .formats-dialog-header button {
+    min-height: 44px;
+    padding: 8px 14px;
+  }
+}
+
 /* Responsive */
 @media (max-width: 768px) {
   .container {
