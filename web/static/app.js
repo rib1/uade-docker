@@ -950,27 +950,34 @@ function pairUploadedFiles(fileList) {
     }
   });
 
-  const used = new Set();
-  const paired = [];
+  const matchedSamples = new Map();
+  const consumedSamples = new Set();
   files.forEach((file, idx) => {
-    if (used.has(idx)) {
+    if (consumedSamples.has(idx)) {
       return;
     }
     const expectedSample = findDualFileSampleName(file.name);
     if (expectedSample) {
       const sampleIdx = byLowerName.get(expectedSample.toLowerCase());
-      if (sampleIdx !== undefined && sampleIdx !== idx && !used.has(sampleIdx)) {
-        used.add(idx);
-        used.add(sampleIdx);
-        paired.push({ file, sampleFile: files[sampleIdx] });
+      if (
+        sampleIdx !== undefined &&
+        sampleIdx !== idx &&
+        !consumedSamples.has(sampleIdx) &&
+        !matchedSamples.has(sampleIdx)
+      ) {
+        matchedSamples.set(idx, sampleIdx);
+        consumedSamples.add(sampleIdx);
       }
     }
   });
 
+  const paired = [];
   files.forEach((file, idx) => {
-    if (!used.has(idx)) {
-      paired.push({ file, sampleFile: null });
+    if (consumedSamples.has(idx)) {
+      return;
     }
+    const sampleIdx = matchedSamples.get(idx);
+    paired.push({ file, sampleFile: sampleIdx !== undefined ? files[sampleIdx] : null });
   });
   return paired;
 }
