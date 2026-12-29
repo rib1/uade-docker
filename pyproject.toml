@@ -83,7 +83,6 @@ select = [
     "RUF073", # f-string-percent-format
     "RUF074", # incorrect-decorator-order
     "RUF075", # fallible-context-manager
-    "RUF105", # noqa-comments
     "RUF106", # rule-codes-in-suppression-comments
     "RUF101", # redirected suppression rule codes (preview)
     "RUF202", # renamed selectors in Ruff configuration (preview)
