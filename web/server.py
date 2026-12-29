@@ -7,6 +7,7 @@ Cloud-ready with proper logging, error handling, stateless caching, and cleanup
 """
 
 import errno
+import fcntl
 import fnmatch
 import gzip
 import hashlib
@@ -920,6 +921,7 @@ PLAYER_DISPLAY_NAMES: Final[dict[str, str]] = {
     "JochenHippel-7V": "Jochen Hippel 7V",
     "JochenHippel-CoSo_UADE": "Jochen Hippel COSO",
     "MED": "MED / OctaMED",
+    "MMDC": "MED / OctaMED (MMDC Packed)",
     "MusicMaker-4V": "MusicMaker 4V",
     "MusicMaker-8V": "MusicMaker 8V",
     "Octa-MED": "OctaMED",
@@ -1551,10 +1553,13 @@ def should_skip_local_directory_cleanup(directory, cutoff):
     )
 
 
+PROBED_PAIR_LOCK_PATH: Final[Path] = MODULES_DIR / ".probed_pair.lock"
+
+
 def cleanup_old_file_entry(filepath, cutoff):
     """Remove one stale local file or symlink entry."""
     try:
-        if is_active_local_lock_marker(filepath, cutoff):
+        if filepath == PROBED_PAIR_LOCK_PATH:
             return 0
         if filepath.lstat().st_mtime >= cutoff:
             return 0
@@ -1624,11 +1629,137 @@ def get_uploaded_request_file():
     return file, _safe_client_filename(file.filename), None
 
 
+def _get_optional_uploaded_sample_file():
+    """Validate optional sample_file upload field and return (file, error_message)."""
+    if "sample_file" not in request.files:
+        return None, None
+
+    sample_file = request.files["sample_file"]
+    if not sample_file or sample_file.filename == "":
+        return None, None
+
+    sample_file.seek(0, os.SEEK_END)
+    sample_size = sample_file.tell()
+    sample_file.seek(0, os.SEEK_SET)
+    if sample_size == 0:
+        return None, "Empty sample file provided"
+
+    return sample_file, None
+
+
+DUAL_FILE_PAIR_COUNT: Final[int] = 2
+
+
+def _resolve_probed_pair_dir(pair_dir: Path, *, touch=False) -> tuple[Path, Path] | None:
+    """Return (primary_path, sample_path) from a probed pair directory if both files are valid."""
+    try:
+        entries = [entry for entry in pair_dir.iterdir() if entry.is_file()]
+    except OSError:
+        return None
+    if len(entries) != DUAL_FILE_PAIR_COUNT:
+        return None
+
+    for idx, candidate in enumerate(entries):
+        other = entries[1 - idx]
+        try:
+            if candidate.stat().st_size == 0 or other.stat().st_size == 0:
+                return None
+        except OSError:
+            return None
+        _, _, sample_name, sample_suffix = get_dual_file_module_filenames(candidate.name)
+        if sample_name and f"{sample_name}{sample_suffix}".casefold() == other.name.casefold():
+            if touch:
+                touch_for_lru(pair_dir)
+                touch_for_lru(candidate)
+                touch_for_lru(other)
+            return candidate, other
+
+    return None
+
+
 def prepare_uploaded_request_source(*, content_addressed=False):
-    """Persist the standard multipart upload file and return a resolved module source."""
+    """Persist the uploaded module (and optional companion sample) and return a source."""
     file, filename, error_message = get_uploaded_request_file()
     if error_message is not None:
         return None, None, error_message
+
+    sample_file, sample_error = _get_optional_uploaded_sample_file()
+    if sample_error is not None:
+        return None, None, sample_error
+
+    if sample_file is not None:
+        base_name, suffix, sample_name, sample_suffix = get_dual_file_module_filenames(filename)
+        if not sample_name:
+            return None, None, "Uploaded file does not match a known dual-file format"
+
+        if not content_addressed:
+            uid = new_unique_id()
+            module_path = _validated_managed_path(
+                MODULES_DIR / f"{base_name}_{uid}{suffix}", MODULES_DIR
+            )
+            sample_path = _validated_managed_path(
+                MODULES_DIR / f"{sample_name}_{uid}{sample_suffix}", MODULES_DIR
+            )
+            file.save(module_path)
+            sample_file.save(sample_path)
+            return (
+                ResolvedModuleSource(
+                    module_path=module_path,
+                    filename=filename,
+                    sample_file_and_alias=SampleFileAndAlias(
+                        sample_path, sample_path, include_in_cache_key=True
+                    ),
+                ),
+                None,
+                None,
+            )
+
+        staging_dir = _validated_managed_path(
+            MODULES_DIR / f".probed_stage_{new_unique_id()}", MODULES_DIR
+        )
+        primary_pair_name = f"{base_name}{suffix}"
+        sample_pair_name = f"{sample_name}{sample_suffix}"
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        staging_dir.chmod(0o770)
+        try:
+            staged_primary = staging_dir / primary_pair_name
+            staged_sample = staging_dir / sample_pair_name
+            file.save(staged_primary)
+            sample_file.save(staged_sample)
+            pair_hash = get_source_hash(
+                staged_primary,
+                SampleFileAndAlias(staged_sample, staged_sample, include_in_cache_key=True),
+            )
+            pair_dir = _validated_managed_path(MODULES_DIR / f"probed_{pair_hash}.d", MODULES_DIR)
+            with PROBED_PAIR_LOCK_PATH.open("a+b") as lock_fd:
+                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+                resolved = (
+                    _resolve_probed_pair_dir(pair_dir, touch=True) if pair_dir.exists() else None
+                )
+                if resolved is not None:
+                    shutil.rmtree(staging_dir, ignore_errors=True)
+                else:
+                    if pair_dir.exists():
+                        shutil.rmtree(pair_dir, ignore_errors=True)
+                    staging_dir.replace(pair_dir)
+        except Exception:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
+
+        published = _resolve_probed_pair_dir(pair_dir)
+        if published is None:
+            return None, None, "Failed to persist uploaded module pair"
+        return (
+            ResolvedModuleSource(
+                module_path=published[0],
+                filename=filename,
+                sample_file_and_alias=SampleFileAndAlias(
+                    published[1], published[1], include_in_cache_key=True
+                ),
+            ),
+            pair_hash,
+            None,
+        )
 
     temp_path = _managed_modules_path(filename=filename, suffix=new_unique_id())
     file.save(temp_path)
@@ -1868,6 +1999,25 @@ def get_file_hash(file_path):
         return hashlib.file_digest(f, lambda: hashlib.md5(usedforsecurity=False)).hexdigest()
 
 
+def get_source_hash(input_path, sample_file_and_alias=None):
+    """Calculate MD5 cache key for a single module or an isolated module+sample pair."""
+    primary_hash = get_file_hash(input_path)
+    if (
+        sample_file_and_alias is not None
+        and sample_file_and_alias.include_in_cache_key
+        and sample_file_and_alias.sample_path.exists()
+    ):
+        try:
+            if sample_file_and_alias.sample_path.stat().st_size > 0:
+                sample_hash = get_file_hash(sample_file_and_alias.sample_path)
+                return hashlib.md5(
+                    f"{primary_hash}:{sample_hash}".encode(), usedforsecurity=False
+                ).hexdigest()
+        except FileNotFoundError:
+            return primary_hash
+    return primary_hash
+
+
 def touch_for_lru(file_path):
     """Touch a file to update its mtime for LRU cache eviction. Silently ignores errors."""
     try:
@@ -1902,6 +2052,18 @@ def _find_probed_module_by_hash(module_hash: str) -> Path | None:
     except OSError:
         return None
 
+    return None
+
+
+def _find_probed_pair_dir_by_hash(module_hash: str) -> Path | None:
+    """Find a cached probed dual-file pair directory by validated hash."""
+    expected_name = f"probed_{module_hash}.d"
+    try:
+        for entry in MODULES_DIR.iterdir():
+            if entry.name == expected_name and entry.is_dir():
+                return entry
+    except OSError:
+        return None
     return None
 
 
@@ -3030,6 +3192,7 @@ class SampleFileAndAlias:
 
     sample_path: Path
     sample_alias_path: Path
+    include_in_cache_key: bool = False
 
     def paths(self) -> tuple[Path, Path]:
         return (self.sample_path, self.sample_alias_path)
@@ -4393,7 +4556,7 @@ def detect_cached_module_metadata(
     invalid state, unless `preserve_on_failure` is True (e.g. when a guessed companion
     sample file was unavailable and the primary file itself may still be valid).
     """
-    cache_hash = get_file_hash(input_path)
+    cache_hash = get_source_hash(input_path, sample_file_and_alias)
     cached_metadata = load_metadata_cache(cache_hash)
     if cached_metadata:
         metadata = _metadata_success(
@@ -4776,6 +4939,20 @@ def prepare_probed_source_from_payload(data):
     probed_path = _find_probed_module_by_hash(module_hash)
 
     if probed_path is None or not probed_path.exists():
+        pair_dir = _find_probed_pair_dir_by_hash(module_hash)
+        if pair_dir is not None:
+            resolved_pair = _resolve_probed_pair_dir(pair_dir, touch=True)
+            if resolved_pair is not None:
+                return (
+                    ResolvedModuleSource(
+                        module_path=resolved_pair[0],
+                        filename=filename,
+                        sample_file_and_alias=SampleFileAndAlias(
+                            resolved_pair[1], resolved_pair[1], include_in_cache_key=True
+                        ),
+                    ),
+                    None,
+                )
         return None, json_response({"error": "Module not found! Please re-upload"}, 404)
 
     try:
@@ -5130,31 +5307,12 @@ def guess_dual_file_sample_url(url: str) -> str | None:
         return None
 
     decoded_segment = urllib.parse.unquote(segment)
-    lower_segment = decoded_segment.lower()
-    guessed_segment = None
-
-    for entry in DUAL_FILE_MODULES:
-        pat = entry["pattern_data"]
-        samp = entry["sample_data"]
-        prefix_marker = f"{pat}."
-        if lower_segment.startswith(prefix_marker):
-            guessed_segment = f"{samp}.{decoded_segment[len(prefix_marker) :]}"
-            break
-
-    if guessed_segment is None:
-        for entry in DUAL_FILE_MODULES:
-            pat = entry["pattern_data"]
-            samp = entry["sample_data"]
-            suffix_marker = f".{pat}"
-            if lower_segment.endswith(suffix_marker):
-                guessed_segment = f"{decoded_segment[: -len(suffix_marker)]}.{samp}"
-                break
-
-    if guessed_segment is None:
+    _, _, sample_name, sample_suffix = get_dual_file_module_filenames(decoded_segment)
+    if not sample_name:
         return None
 
     encoded_parent = urllib.parse.quote(parent, safe="/%:@!$&'()*+,;=-._~")
-    encoded_segment = urllib.parse.quote(guessed_segment, safe=":@!$&'()*+,;=-._~")
+    encoded_segment = urllib.parse.quote(f"{sample_name}{sample_suffix}", safe=":@!$&'()*+,;=-._~")
     return urllib.parse.urlunsplit(
         (parsed.scheme, parsed.netloc, f"{encoded_parent}{sep}{encoded_segment}", parsed.query, "")
     )
