@@ -180,7 +180,6 @@ document.addEventListener("DOMContentLoaded", () => {
   setupExampleButtons();
   formatVersionBuildTime();
   setupSupportedFormatsModal();
-  initializeFileInputAccept();
   createAutoplayOverlay();
 
   // Hide overlay whenever playback starts for any reason (e.g., user clicks native play)
@@ -366,11 +365,6 @@ function syncUiLockState(uiLocked) {
   if (!uiLocked) {
     syncPlaybackToggleButtons();
   }
-}
-
-function initializeFileInputAccept() {
-  fileInput.removeAttribute("accept");
-  queueFileInput.removeAttribute("accept");
 }
 
 function setDropCueActive(label, isActive) {
@@ -584,25 +578,25 @@ function setupDragAndDrop() {
   dropZone.addEventListener("drop", handleDrop);
 }
 
+function handleDirectFileSelection(fileList) {
+  const paired = pairUploadedFiles(fileList);
+  if (paired.length > 0) {
+    handleFileUpload(paired[0].file, paired[0].sampleFile);
+  }
+}
+
 function handleDrop(e) {
   // Prevent drop if upload label is disabled (UI locked)
   if (uploadLabel && uploadLabel.classList.contains("disabled")) {
     return; // Do nothing if UI is locked
   }
-  const dt = e.dataTransfer;
-  const files = dt.files;
-
-  if (files.length > 0) {
-    handleFileUpload(files[0]);
-  }
+  handleDirectFileSelection(e.dataTransfer.files);
 }
 
 // File Input
 function setupFileInput() {
   fileInput.addEventListener("change", (e) => {
-    if (e.target.files.length > 0) {
-      handleFileUpload(e.target.files[0]);
-    }
+    handleDirectFileSelection(e.target.files);
   });
 
   // Make label keyboard accessible
@@ -614,13 +608,21 @@ function setupFileInput() {
   });
 }
 
+function buildModuleUploadFormData(file, sampleFile = null) {
+  const formData = new FormData();
+  formData.append("file", file);
+  if (sampleFile) {
+    formData.append("sample_file", sampleFile);
+  }
+  return formData;
+}
+
 // Upload File
-async function handleFileUpload(file) {
+async function handleFileUpload(file, sampleFile = null) {
   // Hide share button for uploaded files (not shareable via URL)
   updateShareButton(false);
 
-  const formData = new FormData();
-  formData.append("file", file);
+  const formData = buildModuleUploadFormData(file, sampleFile);
 
   await performConversion(
     "/upload",
@@ -640,6 +642,7 @@ async function handleFileUpload(file) {
         subsongs: data.subsongs,
         subsongDurations: data.subsong_durations || [],
         localFile: file,
+        localSampleFile: sampleFile || null,
         moduleHash: data.module_hash || null,
         ...getLocalTrackSourceIdentity(file),
       };
@@ -883,9 +886,8 @@ async function performProbe(url, sampleUrl, button) {
   );
 }
 
-async function performFileProbe(file, button, options = {}) {
-  const formData = new FormData();
-  formData.append("file", file);
+async function performFileProbe(file, button, options = {}, sampleFile = null) {
+  const formData = buildModuleUploadFormData(file, sampleFile);
 
   return performProbeRequest(
     "/probe-upload",
@@ -912,6 +914,65 @@ function revealFailedSampleInput(data) {
   if (data?.failed_role === "sample" && sampleUrlDetails) {
     sampleUrlDetails.open = true;
   }
+}
+
+function findDualFileSampleName(filename) {
+  if (!filename || DUAL_FILE_MODULES.length === 0) {
+    return null;
+  }
+  const lowerName = filename.toLowerCase();
+  for (const entry of DUAL_FILE_MODULES) {
+    const prefixMarker = `${entry.pattern_data}.`;
+    if (lowerName.startsWith(prefixMarker)) {
+      return `${entry.sample_data}.${filename.slice(prefixMarker.length)}`;
+    }
+  }
+  for (const entry of DUAL_FILE_MODULES) {
+    const suffixMarker = `.${entry.pattern_data}`;
+    if (lowerName.endsWith(suffixMarker)) {
+      return `${filename.slice(0, -suffixMarker.length)}.${entry.sample_data}`;
+    }
+  }
+  return null;
+}
+
+function pairUploadedFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (files.length <= 1) {
+    return files.map((file) => ({ file, sampleFile: null }));
+  }
+
+  const byLowerName = new Map();
+  files.forEach((file, idx) => {
+    const key = (file.name || "").toLowerCase();
+    if (!byLowerName.has(key)) {
+      byLowerName.set(key, idx);
+    }
+  });
+
+  const used = new Set();
+  const paired = [];
+  files.forEach((file, idx) => {
+    if (used.has(idx)) {
+      return;
+    }
+    const expectedSample = findDualFileSampleName(file.name);
+    if (expectedSample) {
+      const sampleIdx = byLowerName.get(expectedSample.toLowerCase());
+      if (sampleIdx !== undefined && sampleIdx !== idx && !used.has(sampleIdx)) {
+        used.add(idx);
+        used.add(sampleIdx);
+        paired.push({ file, sampleFile: files[sampleIdx] });
+      }
+    }
+  });
+
+  files.forEach((file, idx) => {
+    if (!used.has(idx)) {
+      paired.push({ file, sampleFile: null });
+    }
+  });
+  return paired;
 }
 
 function guessDualFileSampleUrl(rawUrl) {
@@ -944,25 +1005,7 @@ function guessDualFileSampleUrl(rawUrl) {
   } catch {
     decodedSegment = rawSegment;
   }
-  const lowerSegment = decodedSegment.toLowerCase();
-  let guessedSegment = null;
-
-  for (const entry of DUAL_FILE_MODULES) {
-    const prefixMarker = `${entry.pattern_data}.`;
-    if (lowerSegment.startsWith(prefixMarker)) {
-      guessedSegment = `${entry.sample_data}.${decodedSegment.slice(prefixMarker.length)}`;
-      break;
-    }
-  }
-  if (!guessedSegment) {
-    for (const entry of DUAL_FILE_MODULES) {
-      const suffixMarker = `.${entry.pattern_data}`;
-      if (lowerSegment.endsWith(suffixMarker)) {
-        guessedSegment = `${decodedSegment.slice(0, -suffixMarker.length)}.${entry.sample_data}`;
-        break;
-      }
-    }
-  }
+  const guessedSegment = findDualFileSampleName(decodedSegment);
   if (!guessedSegment) {
     return null;
   }
@@ -1105,22 +1148,27 @@ async function handleQueueFileBatch(fileList) {
     return;
   }
 
-  const batchStatus = showStatus(`Checking queue file 1 of ${files.length}: ${files[0].name}`, "info");
+  const pairedFiles = pairUploadedFiles(files);
+  const batchStatus = showStatus(
+    `Checking queue file 1 of ${pairedFiles.length}: ${pairedFiles[0].file.name}`,
+    "info",
+  );
   const shouldAutoPlayAfterBatch = playlistTracks.length === 0 && !audioPlayer.getAttribute("src");
   let addedCount = 0;
   let skippedCount = 0;
   let lastAddedName = "";
   let firstAddedTrackId = null;
 
-  for (const [index, file] of files.entries()) {
+  for (const [index, { file, sampleFile }] of pairedFiles.entries()) {
     updateStatusMessage(
       batchStatus,
-      `Checking queue file ${index + 1} of ${files.length}: ${file.name}`,
+      `Checking queue file ${index + 1} of ${pairedFiles.length}: ${file.name}`,
       "info",
     );
     const result = await handleQueueFileDrop(file, {
       showStatusMessages: false,
       autoPlayWhenAdded: false,
+      sampleFile,
     });
     if (result.added) {
       addedCount += 1;
@@ -1135,11 +1183,11 @@ async function handleQueueFileBatch(fileList) {
     void playPlaylistTrack(firstAddedTrackId);
   }
 
-  if (files.length === 1) {
+  if (pairedFiles.length === 1) {
     if (addedCount === 1) {
       updateStatusMessage(batchStatus, ADDED_TO_QUEUE_STATUS(lastAddedName), "success");
     } else {
-      updateStatusMessage(batchStatus, `✗ Skipped ${files[0].name}`, "warning");
+      updateStatusMessage(batchStatus, `✗ Skipped ${pairedFiles[0].file.name}`, "warning");
     }
     return;
   }
@@ -1157,8 +1205,11 @@ async function handleQueueFileBatch(fileList) {
   }
 }
 
-async function handleQueueFileDrop(file, { showStatusMessages = true, autoPlayWhenAdded = true } = {}) {
-  if (file.size === 0) {
+async function handleQueueFileDrop(
+  file,
+  { showStatusMessages = true, autoPlayWhenAdded = true, sampleFile = null } = {},
+) {
+  if (file.size === 0 || (sampleFile && sampleFile.size === 0)) {
     if (showStatusMessages) {
       showStatus(`✗ Skipped empty file: ${file.name}`, "warning");
     }
@@ -1166,8 +1217,12 @@ async function handleQueueFileDrop(file, { showStatusMessages = true, autoPlayWh
   }
 
   let queueFile = file;
+  let queueSampleFile = sampleFile;
   try {
     queueFile = await materializeUploadFile(file);
+    if (sampleFile) {
+      queueSampleFile = await materializeUploadFile(sampleFile);
+    }
   } catch (_error) {
     if (showStatusMessages) {
       showStatus(`✗ Skipped unreadable dropped file: ${file.name}`, "warning");
@@ -1175,19 +1230,25 @@ async function handleQueueFileDrop(file, { showStatusMessages = true, autoPlayWh
     return { added: false, name: file.name };
   }
 
-  const existing = playlistTracks.find(
-    (t) => matchesLocalTrackSource(t, queueFile),
-  );
-
-  if (existing) {
-    return { added: false, name: existing.name, trackId: existing.id || null };
+  if (!queueSampleFile) {
+    const existing = playlistTracks.find(
+      (t) => !t.localSampleFile && matchesLocalTrackSource(t, queueFile),
+    );
+    if (existing) {
+      return { added: false, name: existing.name, trackId: existing.id || null };
+    }
   }
 
   let name, moduleFormat, playerFormat, moduleHash;
-  const probeData = await performFileProbe(queueFile, null, {
-    showInitialStatus: false,
-    showErrorStatus: showStatusMessages,
-  });
+  const probeData = await performFileProbe(
+    queueFile,
+    null,
+    {
+      showInitialStatus: false,
+      showErrorStatus: showStatusMessages,
+    },
+    queueSampleFile,
+  );
   if (!probeData) {
     return { added: false, name: file.name };
   }
@@ -1195,6 +1256,14 @@ async function handleQueueFileDrop(file, { showStatusMessages = true, autoPlayWh
   moduleFormat = probeData.module_format;
   playerFormat = probeData.player_format;
   moduleHash = probeData.module_hash || null;
+  if (moduleHash) {
+    const existingByHash = playlistTracks.find(
+      (t) => t.source === "local" && t.moduleHash === moduleHash,
+    );
+    if (existingByHash) {
+      return { added: false, name: existingByHash.name, trackId: existingByHash.id || null };
+    }
+  }
   const shouldAutoPlay = autoPlayWhenAdded && playlistTracks.length === 0 && !audioPlayer.getAttribute("src");
   const sourceIdentity = getLocalTrackSourceIdentity(queueFile);
   const track = {
@@ -1205,6 +1274,7 @@ async function handleQueueFileDrop(file, { showStatusMessages = true, autoPlayWh
     format: moduleFormat || playerFormat || "Module",
     source: "local",
     localFile: queueFile,
+    localSampleFile: queueSampleFile || null,
     playUrl: null,
     downloadUrl: null,
     audioFormat: null,
@@ -1658,6 +1728,7 @@ function handleAddCurrentToPlaylist() {
       subsongs: currentLocalTrackData.subsongs,
       subsongDurations: currentLocalTrackData.subsongDurations,
       localFile: currentLocalTrackData.localFile,
+      localSampleFile: currentLocalTrackData.localSampleFile || null,
       moduleHash: currentLocalTrackData.moduleHash,
       originalLocalName: currentLocalTrackData.originalLocalName || null,
       originalLocalSize: currentLocalTrackData.originalLocalSize ?? null,
@@ -2112,6 +2183,7 @@ function activateLocalPlaylistTrack(track, trackId) {
     subsongs: track.subsongs,
     subsongDurations: track.subsongDurations,
     localFile: track.localFile,
+    localSampleFile: track.localSampleFile || null,
     moduleHash: track.moduleHash,
     originalLocalName: track.originalLocalName || null,
     originalLocalSize: track.originalLocalSize ?? null,
@@ -2276,8 +2348,7 @@ async function playDeferredLocalTrack(
     return;
   }
 
-  const formData = new FormData();
-  formData.append("file", track.localFile);
+  const formData = buildModuleUploadFormData(track.localFile, track.localSampleFile || null);
 
   await performConversion(
     "/upload",

@@ -2552,6 +2552,113 @@ test_dual_file_auto_guess_cold_cache() {
     echo ""
 }
 
+test_dual_file_upload_and_probe_recovery() {
+    echo "--- Testing Dual-File Upload, Probe Recovery, and Pair Cache Keys ---"
+
+    # 1. Prefix pair (mdat.* + smpl.*) via /upload and /probe-upload -> /convert-probed
+    local prefix_upload prefix_probe prefix_hash prefix_convert
+    prefix_upload=$(curl -sS -X POST \
+        -F "file=@fixtures/modules/mdat.turrican_2_level_0-intro" \
+        -F "sample_file=@fixtures/modules/smpl.turrican_2_level_0-intro" \
+        "$BASE_URL/upload")
+    if ! echo "$prefix_upload" | jq -e '.success == true and .subsongs == 3 and ((.subsong_durations | length) == 3)' > /dev/null; then
+        echo "ERROR: Prefix dual-file /upload failed"
+        echo "Response: $prefix_upload"
+        exit 1
+    fi
+
+    prefix_probe=$(curl -sS -X POST \
+        -F "file=@fixtures/modules/mdat.turrican_2_level_0-intro" \
+        -F "sample_file=@fixtures/modules/smpl.turrican_2_level_0-intro" \
+        "$BASE_URL/probe-upload")
+    prefix_hash=$(echo "$prefix_probe" | jq -r '.module_hash // empty')
+    if [ -z "$prefix_hash" ] || ! echo "$prefix_probe" | jq -e '.ok == true and .playable == true and .subsongs == 3' > /dev/null; then
+        echo "ERROR: Prefix dual-file /probe-upload failed"
+        echo "Response: $prefix_probe"
+        exit 1
+    fi
+
+    prefix_convert=$(curl -sS -X POST -H "Content-Type: application/json" \
+        -d "{\"module_hash\":\"$prefix_hash\",\"filename\":\"turrican 2 level 0-intro\"}" \
+        "$BASE_URL/convert-probed")
+    if ! echo "$prefix_convert" | jq -e --arg h "$prefix_hash" '.success == true and .file_id == $h and .subsongs == 3' > /dev/null; then
+        echo "ERROR: Prefix dual-file /convert-probed failed"
+        echo "Response: $prefix_convert"
+        exit 1
+    fi
+
+    # 2. Suffix pair (*.sng + *.ins) via /upload and /probe-upload -> /convert-probed
+    local suffix_upload suffix_probe suffix_hash suffix_convert
+    suffix_upload=$(curl -sS -X POST \
+        -F "file=@fixtures/modules/cannon_fodder_intro.sng" \
+        -F "sample_file=@fixtures/modules/cannon_fodder_intro.ins" \
+        "$BASE_URL/upload")
+    if ! echo "$suffix_upload" | jq -e '.success == true and .player_format == "Richard Joseph Player" and .subsongs == 2' > /dev/null; then
+        echo "ERROR: Suffix dual-file /upload failed"
+        echo "Response: $suffix_upload"
+        exit 1
+    fi
+
+    suffix_probe=$(curl -sS -X POST \
+        -F "file=@fixtures/modules/cannon_fodder_intro.sng" \
+        -F "sample_file=@fixtures/modules/cannon_fodder_intro.ins" \
+        "$BASE_URL/probe-upload")
+    suffix_hash=$(echo "$suffix_probe" | jq -r '.module_hash // empty')
+    if [ -z "$suffix_hash" ] || ! echo "$suffix_probe" | jq -e '.ok == true and .player_format == "Richard Joseph Player" and .subsongs == 2' > /dev/null; then
+        echo "ERROR: Suffix dual-file /probe-upload failed"
+        echo "Response: $suffix_probe"
+        exit 1
+    fi
+
+    suffix_convert=$(curl -sS -X POST -H "Content-Type: application/json" \
+        -d "{\"module_hash\":\"$suffix_hash\",\"filename\":\"cannon_fodder_intro\"}" \
+        "$BASE_URL/convert-probed")
+    if ! echo "$suffix_convert" | jq -e --arg h "$suffix_hash" '.success == true and .file_id == $h and .subsongs == 2' > /dev/null; then
+        echo "ERROR: Suffix dual-file /convert-probed failed"
+        echo "Response: $suffix_convert"
+        exit 1
+    fi
+
+    # 3. Missing cached companion in probed_<hash>.d -> /convert-probed returns 404
+    local missing_status
+    rm -f "/uade-tmp/modules/probed_${suffix_hash}.d/cannon_fodder_intro.ins"
+    missing_status=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+        -d "{\"module_hash\":\"$suffix_hash\",\"filename\":\"cannon_fodder_intro\"}" \
+        "$BASE_URL/convert-probed")
+    if [ "$missing_status" -ne 404 ]; then
+        echo "ERROR: Expected 404 when cached companion sample is missing, got $missing_status"
+        exit 1
+    fi
+
+    # 4. Same primary with two different sample files -> distinct module_hash / file_id
+    local alt_sample alt_probe alt_hash alt_convert
+    alt_sample="/tmp/cannon_fodder_intro_alt.ins"
+    cp fixtures/modules/cannon_fodder_intro.ins "$alt_sample"
+    printf '\0' >> "$alt_sample"
+    alt_probe=$(curl -sS -X POST \
+        -F "file=@fixtures/modules/cannon_fodder_intro.sng" \
+        -F "sample_file=@${alt_sample};filename=cannon_fodder_intro.ins" \
+        "$BASE_URL/probe-upload")
+    rm -f "$alt_sample"
+    alt_hash=$(echo "$alt_probe" | jq -r '.module_hash // empty')
+    if [ -z "$alt_hash" ] || [ "$alt_hash" = "$suffix_hash" ]; then
+        echo "ERROR: Expected distinct module_hash for same primary with different sample (orig=$suffix_hash, alt=$alt_hash)"
+        echo "Response: $alt_probe"
+        exit 1
+    fi
+    alt_convert=$(curl -sS -X POST -H "Content-Type: application/json" \
+        -d "{\"module_hash\":\"$alt_hash\",\"filename\":\"cannon_fodder_intro\"}" \
+        "$BASE_URL/convert-probed")
+    if ! echo "$alt_convert" | jq -e --arg h "$alt_hash" --arg orig "$suffix_hash" '.success == true and .file_id == $h and .file_id != $orig' > /dev/null; then
+        echo "ERROR: Distinct pair conversion did not produce distinct file_id"
+        echo "Response: $alt_convert"
+        exit 1
+    fi
+
+    echo "SUCCESS: Dual-file upload, probe recovery, and pair cache keys passed."
+    echo ""
+}
+
 # Verify security headers and ensure health output does not disclose traceback,
 # secret, or container filesystem details.
 test_security_headers_and_health_disclosure() {
@@ -2833,7 +2940,7 @@ test_queue_probe_uses_status_instead_of_queue_button_label() {
 
     APP_JS=$(curl -s "$BASE_URL/static/app.js")
 
-    if [[ "$APP_JS" != *"Checking queue file \${index + 1} of \${files.length}: \${file.name}"* ]]; then
+    if [[ "$APP_JS" != *"Checking queue file \${index + 1} of \${pairedFiles.length}: \${file.name}"* ]]; then
         echo "ERROR: app.js is missing the expected queue batch progress status"
         exit 1
     fi
@@ -3744,6 +3851,7 @@ test_probe_upload_dedup "fixtures/modules/space_debris.mod"
 test_probe_upload_dedup_concurrent "fixtures/modules/space_debris.mod"
 test_convert_probed_reconverts_after_cache_removal "fixtures/modules/space_debris.mod"
 test_convert_probed_404_then_upload_fallback "fixtures/modules/space_debris.mod"
+test_dual_file_upload_and_probe_recovery
 test_convert_probed_invalid_hash
 test_convert_probed_not_found
 test_convert_probed_bad_request
