@@ -450,10 +450,15 @@ function toggleActivePlayback() {
   playLocalAudio({ showStatusOnError: true });
 }
 
-function setPlaybackButtonContent(button, isPlaying, text) {
+function createPlaybackIcon(modifier = "") {
   const icon = document.createElement("span");
-  icon.className = isPlaying ? "playback-icon playback-icon-pause" : "playback-icon";
+  icon.className = modifier ? `playback-icon ${modifier}` : "playback-icon";
   icon.setAttribute("aria-hidden", "true");
+  return icon;
+}
+
+function setPlaybackButtonContent(button, isPlaying, text) {
+  const icon = createPlaybackIcon(isPlaying ? "playback-icon-pause" : "");
   const label = document.createElement("span");
   label.className = "button-state-text";
   label.textContent = text;
@@ -2134,8 +2139,13 @@ function renderPlaylist() {
 
 function updatePlaylistMobileLabels() {
   const isMobileQueueLayout = mobileQueueMediaQuery.matches;
-  playlistPrevBtn.textContent = isMobileQueueLayout ? "Prev" : "⏮";
-  playlistNextBtn.textContent = isMobileQueueLayout ? "Next" : "⏭";
+  if (isMobileQueueLayout) {
+    playlistPrevBtn.textContent = "Prev";
+    playlistNextBtn.textContent = "Next";
+    return;
+  }
+  playlistPrevBtn.replaceChildren(createPlaybackIcon("playback-icon-prev"));
+  playlistNextBtn.replaceChildren(createPlaybackIcon("playback-icon-next"));
 }
 
 function setPlaylistPanelOpen(isOpen) {
